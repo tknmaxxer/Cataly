@@ -405,16 +405,16 @@ fn write_memory(tx: &Transaction<'_>, writes: &[MemoryWrite]) -> rusqlite::Resul
     let now = crate::sys::now_ms();
     for w in writes {
         match &w.value {
-            Some(value) => tx.execute(
+            Some(value) => tx.prepare_cached(
                 "INSERT INTO job_memory (job, subject, condition, dry, value, updated_ms) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (job, subject, condition, dry) \
                  DO UPDATE SET value = excluded.value, updated_ms = excluded.updated_ms",
-                params![w.job, w.subject, w.condition, w.dry, value, now],
-            )?,
-            None => tx.execute(
+            )?
+            .execute(params![w.job, w.subject, w.condition, w.dry, value, now])?,
+            None => tx.prepare_cached(
                 "DELETE FROM job_memory WHERE job = ?1 AND subject = ?2 AND condition = ?3 AND dry = ?4",
-                params![w.job, w.subject, w.condition, w.dry],
-            )?,
+            )?
+            .execute(params![w.job, w.subject, w.condition, w.dry])?,
         };
     }
     Ok(())
