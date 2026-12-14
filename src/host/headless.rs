@@ -24,8 +24,7 @@ use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, watch};
 
 use super::bridge::Links;
 use super::dialogs::{
-    self, AnswerFrame, Dialog, Facts, ReadState, RecentOutput, Ring, Status, UiFrame, read_state,
-    spend_offer,
+    self, AnswerFrame, Dialog, Facts, ReadState, Ring, Status, UiFrame, read_state, spend_offer,
 };
 use super::model::{ChangeTarget, ModelState, Proof, Resolution, Selection};
 use super::startup::{Cleanup, STARTUP_BUDGET, StartupOutcome, StartupStage};
@@ -33,6 +32,7 @@ use super::{
     Control, DeliverOutcome, Delivery, EventPage, OnFallback, Role, Runtime, SessionEvent,
     Snapshot, StartError, StartSpec, Started, StopRecord, Timing, Workflow,
 };
+use crate::config::session::RuntimeKind;
 use crate::log;
 use crate::omp::launch::{Launch, Target, session_env};
 use crate::omp::rpc::{self, RESPONSE_TIMEOUT, Rpc, RpcError};
@@ -1045,7 +1045,7 @@ impl Session {
                 quota_blocked: spec.quota_blocked.clone(),
                 ..State::default()
             }),
-            snapshot: watch::channel(Arc::new(placeholder(&spec, now))).0,
+            snapshot: Snapshot::channel(&spec, RuntimeKind::Headless, now),
             events: broadcast::channel(super::EVENT_KEEP).0,
             busy: AsyncMutex::new(()),
             model_change: AsyncMutex::new(()),
@@ -1455,41 +1455,6 @@ impl Session {
                 &[("handle", &self.inner.handle), ("error", &e)],
             );
         }
-    }
-}
-
-fn placeholder(spec: &StartSpec, now: i64) -> Snapshot {
-    Snapshot {
-        handle: spec.handle.clone(),
-        role: spec.role,
-        runtime: "headless",
-        cwd: spec.cwd.display().to_string(),
-        started_ms: now,
-        updated_ms: now,
-        status: Status::Unknown,
-        input_blocked: true,
-        fresh: false,
-        pid: None,
-        session_id: None,
-        session_file: None,
-        goal: None,
-        model: None,
-        upstream: None,
-        thinking: None,
-        progress: None,
-        requested_model: spec.model.clone(),
-        turn_started_ms: None,
-        turn_ended_ms: None,
-        streaming: false,
-        background_pending: false,
-        reason: None,
-        quota_blocked: spec.quota_blocked.clone(),
-        fallback: None,
-        dialogs: Vec::new(),
-        recent: RecentOutput::default(),
-        view: 0,
-        stop: None,
-        last_event: 0,
     }
 }
 
