@@ -150,7 +150,7 @@ mod tests {
 
         // At 27,600 samples/s, the first whole sample refills at 36,232 ns.
         for ns in [18_116, 36_231] {
-            assert!(p.pull(t0 + Duration::from_nanos(ns)).is_empty());
+            assert_eq!(p.pull(t0 + Duration::from_nanos(ns)), [] as [u8; 0]);
         }
         assert_eq!(p.pull(t0 + Duration::from_nanos(36_232)), sample);
     }
