@@ -266,17 +266,22 @@ fn reason(resp: &Response) -> String {
     }
 }
 
-/// Start the clock at the first attempt, not when a slot or a store write completes.
-/// A transport waiting on a rate limit must not outlive the nonce either.
-pub(crate) async fn replay<T>(
-    attempted_ms: Option<i64>,
-    send: impl Future<Output = T>,
-) -> Option<T> {
+/// Time left since the original attempt, including any wait for a slot or a store write.
+pub(crate) fn replay_window(attempted_ms: Option<i64>) -> Option<Duration> {
     let age = crate::sys::now_ms().checked_sub(attempted_ms?)?;
     if !(0..NONCE_RETRY_MS).contains(&age) {
         return None;
     }
-    let remaining = Duration::from_millis(u64::try_from(NONCE_RETRY_MS - age).ok()?);
+    let millis = u64::try_from(NONCE_RETRY_MS - age).ok()?;
+    Some(Duration::from_millis(millis))
+}
+
+/// Recheck at dispatch: a transport waiting on a rate limit must not outlive the nonce.
+pub(crate) async fn replay<T>(
+    attempted_ms: Option<i64>,
+    send: impl Future<Output = T>,
+) -> Option<T> {
+    let remaining = replay_window(attempted_ms)?;
     tokio::select! {
         biased;
         () = tokio::time::sleep(remaining) => None,

@@ -807,14 +807,14 @@ impl<T: Runtime> Core<T> {
         movement: &mut Option<RoomMove>,
     ) -> Result<Option<PartOutcome>, String> {
         let may_move = !source.contains(PROMISE_OUTBOX);
-        let duplicate_safe = self.post.repeatable
-            && part.attempted_ms.is_some_and(|at| {
-                (0..crate::relay::discord::NONCE_RETRY_MS).contains(&(now_ms() - at))
-            });
-        if part.uncertain && !crate::sys::retry_once(part.retry_done, duplicate_safe) {
-            return Ok(Some(PartOutcome::Uncertain(
-                "earlier attempt is in doubt".into(),
-            )));
+        if part.uncertain {
+            let duplicate_safe = self.post.repeatable
+                && crate::relay::discord::replay_window(part.attempted_ms).is_some();
+            if !crate::sys::retry_once(part.retry_done, duplicate_safe) {
+                return Ok(Some(PartOutcome::Uncertain(
+                    "earlier attempt is in doubt".into(),
+                )));
+            }
         }
         loop {
             // A try the exit would cut leaves its part in doubt for no reason; one under way

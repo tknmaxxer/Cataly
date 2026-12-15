@@ -65,7 +65,8 @@ async fn deliver_waiting(ctx: &Arc<Ctx>) -> Result<(), JobsError> {
             continue;
         };
         if pending.uncertain {
-            let duplicate_safe = matches!(dest, Destination::Discord { .. });
+            let duplicate_safe = matches!(dest, Destination::Discord { .. })
+                && crate::relay::discord::replay_window(pending.attempted_ms).is_some();
             if !crate::sys::retry_once(pending.retry_done, duplicate_safe) {
                 ctx.store
                     .delivery(
