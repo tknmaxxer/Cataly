@@ -417,7 +417,12 @@ pub(crate) async fn serve<R, W>(
         hub.links.connect(&handle, role, &key, &hello.session);
     }
     let mut active = true;
-    let mut answer = welcome(&key, &hello, lane_pin.as_ref());
+    let mut answer = welcome(
+        &key,
+        &hello,
+        lane_pin.as_ref(),
+        hub.config().lanes.model.is_some(),
+    );
     let memory_version = raw.get("memory_version").and_then(Value::as_u64) == Some(1);
     let mut memory_role = if memory_version && !sub {
         sync_role(hub, role, &handle, worker).await
@@ -505,7 +510,7 @@ pub(crate) async fn serve<R, W>(
                 if let Some(current) = request.params.get("session").and_then(Value::as_str) {
                     current.clone_into(&mut session);
                 }
-                event(hub, &handle, &request.params);
+                hub.links.observe(&handle, &key, &request.params);
             }
             "bridge.capabilities" => {
                 let report =
@@ -594,11 +599,16 @@ pub(crate) async fn serve<R, W>(
                         }
                     }
                     current.clone_into(&mut session);
-                    hub.links.observe(&handle, 0, Some(&session), 0);
+                    hub.links.observe(&handle, &key, &request.params);
                     if let Some(port) = &port {
                         port.event(&request.params);
                     }
-                    let mut answer = welcome(&key, &hello, pin.as_ref());
+                    let mut answer = welcome(
+                        &key,
+                        &hello,
+                        pin.as_ref(),
+                        hub.config().lanes.model.is_some(),
+                    );
                     memory_role = if memory_version && !sub {
                         sync_role(hub, role, &handle, worker).await
                     } else {
@@ -765,7 +775,12 @@ async fn pump<W: AsyncWrite + Unpin>(mut writer: W, mut rx: mpsc::Receiver<Respo
 
 /// The hello answer: the role with its guidance and tools and, for a lane, its pin and shell rules.
 /// A subagent, in this realm or a worker's, gets the rules and the subagent guidance, no tool.
-fn welcome(key: &str, hello: &Hello, lane: Option<&(String, String)>) -> Value {
+fn welcome(
+    key: &str,
+    hello: &Hello,
+    lane: Option<&(String, String)>,
+    has_work_model: bool,
+) -> Value {
     let sub = hello.agent == "sub";
     let (canonical, legacy) = tool_names(lane.is_some());
     let name = if hello.renamed_tools {
@@ -814,7 +829,7 @@ fn welcome(key: &str, hello: &Hello, lane: Option<&(String, String)>) -> Value {
             "role": "lead",
             "key": key,
             "guidance": guidance.as_ref(),
-            "tools": if sub { json!([]) } else { json!([super::tool::definition(name)]) },
+            "tools": if sub { json!([]) } else { json!([super::tool::definition(name, has_work_model)]) },
             // The hub judges the lead's shell calls by the built-in rule 0 (DESIGN 9.2).
             "shell": true,
             "sub": sub,
@@ -895,21 +910,6 @@ fn answer_later(
         };
         let _ = tx.send(Response::ok(request.id, reply)).await;
     });
-}
-
-fn event(hub: &Arc<Hub>, handle: &str, params: &Value) {
-    let seq = params.get("seq").and_then(Value::as_u64).unwrap_or(0);
-    let session = params.get("session").and_then(Value::as_str);
-    let kind = params
-        .get("kind")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let dropped = if kind == "dropped" {
-        params.get("count").and_then(Value::as_u64).unwrap_or(0)
-    } else {
-        0
-    };
-    hub.links.observe(handle, seq, session, dropped);
 }
 
 /// The names belonging to the authenticated role; names never select the role.
@@ -1392,6 +1392,7 @@ mod tests {
                     ..Hello::default()
                 },
                 lane,
+                false,
             )["guidance"]
                 .as_str()
                 .map(str::to_string)
@@ -1418,14 +1419,14 @@ mod tests {
                     renamed_tools,
                     ..Hello::default()
                 };
-                let answer = welcome("k", &hello, parent);
+                let answer = welcome("k", &hello, parent, false);
                 assert_eq!(
                     answer["guidance"], SUB_GUIDANCE,
                     "{parent:?} {renamed_tools}"
                 );
                 assert_eq!(answer["tools"], json!([]), "{parent:?} {renamed_tools}");
             }
-            let main = welcome("k", &Hello::default(), parent);
+            let main = welcome("k", &Hello::default(), parent, false);
             assert_ne!(main["guidance"], SUB_GUIDANCE, "{parent:?}");
         }
     }

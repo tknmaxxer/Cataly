@@ -3,6 +3,7 @@
 
 mod judge;
 mod parse;
+mod work;
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -64,7 +65,14 @@ enum Schedule {
 }
 
 impl Kept {
-    fn id(&self) -> String {
+    fn work_key(&self) -> Option<&str> {
+        match &self.watch {
+            Schedule::When { key, .. } => key.as_deref(),
+            Schedule::By { .. } | Schedule::Every { .. } => None,
+        }
+    }
+
+    fn base_id(&self) -> String {
         let p = &self.anchor;
         match self.watch {
             Schedule::By { at } => {
@@ -81,7 +89,7 @@ impl Kept {
         }
     }
 
-    fn from(anchor: &PostedPart, promise: Promise, key: Option<String>) -> Self {
+    fn from(anchor: &PostedPart, promise: &Promise, key: Option<String>) -> Self {
         let watch = match promise.kind {
             Kind::By(at) => Schedule::By { at },
             Kind::Every(period) => Schedule::Every {
@@ -97,7 +105,7 @@ impl Kept {
         anchor.text = None;
         Self {
             anchor,
-            said: promise.said,
+            said: promise.said.clone(),
             watch,
         }
     }
@@ -138,8 +146,8 @@ async fn barrier(store: &Store, id: String, mark: i64) -> Result<(), String> {
 /// Prepares a new watch under WATCH; the writer commits it with the answer receipt and notice.
 async fn put(store: &Store, kept: &Kept) -> Result<Option<(String, String)>, String> {
     let p = &kept.anchor;
-    let id = kept.id();
-    let read_id = id.clone();
+    let mut id = kept.base_id();
+    let lane = kept.work_key().map(str::to_owned);
     let end_id = origin_id(&p.relay, &p.room, &p.message);
     let repeating = matches!(kept.watch, Schedule::Every { .. });
     let mark = p.id;
@@ -150,16 +158,26 @@ async fn put(store: &Store, kept: &Kept) -> Result<Option<(String, String)>, Str
                     .and_then(|d| d.body.parse::<i64>().ok())
                     .is_some_and(|end| end >= mark))
             };
-            if ended(&end_id)? || (repeating && ended(&read_id)?) {
-                return Ok(false);
+            if ended(&end_id)? || (repeating && ended(&id)?) {
+                return Ok(None);
             }
-            Ok(r.coord(PROMISE, &read_id)?
-                .and_then(|d| serde_json::from_str::<Kept>(&d.body).ok())
-                .is_none_or(|old| old.anchor.id < mark))
+            let current = |id: &str| -> rusqlite::Result<Option<Kept>> {
+                Ok(r.coord(PROMISE, id)?
+                    .and_then(|d| serde_json::from_str(&d.body).ok()))
+            };
+            let mut old = current(&id)?;
+            // A pre-upgrade watch (or one linked after registration) has no lane suffix.
+            // Replace it only for that lane; keep all other lanes independently addressable.
+            if old.as_ref().and_then(Kept::work_key) != lane.as_deref() {
+                id.push(':');
+                id.push_str(lane.as_deref().unwrap_or_default());
+                old = current(&id)?;
+            }
+            Ok(old.is_none_or(|old| old.anchor.id < mark).then_some(id))
         })
         .await
         .map_err(|e| e.to_string())?;
-    save.then(|| serde_json::to_string(kept).map(|doc| (id, doc)))
+    save.map(|id| serde_json::to_string(kept).map(|doc| (id, doc)))
         .transpose()
         .map_err(|e| e.to_string())
 }
@@ -241,20 +259,18 @@ pub(crate) async fn timer_followed(
         .map_err(|e| e.to_string())
 }
 
-fn named(text: &str, key: &str) -> bool {
-    let part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
-    text.match_indices(key).any(|(at, _)| {
-        let before = text.get(..at).and_then(|t| t.chars().next_back());
-        let after = text.get(at + key.len()..).unwrap_or_default();
-        before.is_none_or(|c| !part(c))
-            && (after.chars().next().is_none_or(|c| !part(c))
-                || after
-                    .strip_prefix('.')
-                    .is_some_and(|rest| rest.chars().next().is_none_or(|c| !part(c))))
-    })
+fn lane_words(text: &str) -> impl Iterator<Item = &str> {
+    // A period can end a sentence or be part of a key. Never split an internal period.
+    text.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '.' | '_' | '-'))
+        .flat_map(|word| std::iter::once(word).chain(word.strip_suffix('.')))
+        .filter(|word| !word.is_empty())
 }
 
-async fn named_key(store: &Store, text: &str) -> Result<Option<String>, String> {
+fn named(text: &str, key: &str) -> bool {
+    lane_words(text).any(|word| word == key)
+}
+
+async fn repeat_key(store: &Store, text: &str) -> Result<Option<String>, String> {
     let keys = store
         .read(Reads::open_lane_keys)
         .await
@@ -296,11 +312,6 @@ async fn register(
 ) -> Result<(), String> {
     let Candidates { post, text, .. } = candidate;
     let needs_follow_up = !promises.is_empty();
-    let key = if promises.iter().any(|p| !matches!(p.kind, Kind::By(_))) {
-        named_key(store, &text).await?
-    } else {
-        None
-    };
     let _guard = WATCH.lock().await;
     if parse::stops(&text) {
         let id = repeat_id(&post.relay, &post.destination);
@@ -319,9 +330,19 @@ async fn register(
     let mut labels = Vec::new();
     for promise in promises {
         let kind = promise.kind;
-        let kept = Kept::from(&post, promise, key.clone());
-        if let Some(watch) = put(store, &kept).await? {
-            watches.push(watch);
+        let keys = match kind {
+            Kind::When => work::lanes(store, &post, &text).await?,
+            Kind::Every(_) => vec![repeat_key(store, &text).await?],
+            Kind::By(_) => vec![None],
+        };
+        let before = watches.len();
+        for key in keys {
+            let kept = Kept::from(&post, &promise, key);
+            if let Some(watch) = put(store, &kept).await? {
+                watches.push(watch);
+            }
+        }
+        if watches.len() != before {
             labels.push(notice_label(kind, language));
         }
     }
@@ -465,15 +486,7 @@ enum Step {
 
 async fn check(store: &Store, jobs: &Jobs, now: i64) -> Result<(), String> {
     let _guard = WATCH.lock().await;
-    let docs = store
-        .read(|r| r.coord_all(PROMISE))
-        .await
-        .map_err(|e| e.to_string())?;
-    for doc in docs {
-        let Ok(mut kept) = serde_json::from_str::<Kept>(&doc.body) else {
-            replace(store, PROMISE, doc, None).await?;
-            continue;
-        };
+    for (doc, mut kept) in work::resolved(store).await? {
         match step(store, &mut kept, now).await? {
             Step::Wait => {}
             Step::Done => {
@@ -524,15 +537,14 @@ async fn check(store: &Store, jobs: &Jobs, now: i64) -> Result<(), String> {
     Ok(())
 }
 
-async fn followed(
+async fn latest_update(
     store: &Store,
     a: &PostedPart,
     after: i64,
-    since: Option<i64>,
 ) -> Result<Option<(i64, i64)>, String> {
     let a = a.clone();
     store
-        .read(move |r| r.followed_post(&a, after, since))
+        .read(move |r| r.followed_post(&a, after, None))
         .await
         .map_err(|e| e.to_string())
 }
@@ -561,11 +573,11 @@ async fn step(store: &Store, kept: &mut Kept, now: i64) -> Result<Step, String> 
     }
     match &mut kept.watch {
         Schedule::By { at } if now >= at.saturating_add(GRACE_MS) => {
-            Ok(if followed(store, a, id, None).await?.is_some() {
+            Ok(if work::answered(store, a, None).await? {
                 Step::Done
             } else {
                 Step::Wake {
-                    why: format!("no follow-up in the same room by {}", when(*at)),
+                    why: format!("no follow-up to this request by {}", when(*at)),
                     again: false,
                     slot: format!("by:{at}"),
                 }
@@ -589,7 +601,7 @@ async fn step(store: &Store, kept: &mut Kept, now: i64) -> Result<Step, String> 
             if now < due.saturating_add(GRACE_MS) {
                 return Ok(if found { Step::Save } else { Step::Wait });
             }
-            if let Some((row, at)) = followed(store, a, *cursor, None).await? {
+            if let Some((row, at)) = latest_update(store, a, *cursor).await? {
                 *cursor = row;
                 *missed = 0;
                 *due = at.saturating_add(*period);
@@ -616,7 +628,7 @@ async fn step(store: &Store, kept: &mut Kept, now: i64) -> Result<Step, String> 
                 slot,
             })
         }
-        Schedule::When { key, told } => when_step(store, a, key, told, now).await,
+        Schedule::When { key, told } => work::step(store, a, key.as_deref(), told, now).await,
     }
 }
 
@@ -629,72 +641,6 @@ async fn closed(store: &Store, key: Option<String>) -> Result<bool, String> {
         .await
         .map(|v| v.is_some())
         .map_err(|e| e.to_string())
-}
-
-async fn when_step(
-    store: &Store,
-    a: &PostedPart,
-    key: &mut Option<String>,
-    told: &mut bool,
-    now: i64,
-) -> Result<Step, String> {
-    let moved = linked(store, a, key).await?;
-    let Some(k) = key.clone() else {
-        if now.saturating_sub(a.at_ms) >= WATCH_MS {
-            return Ok(Step::Done);
-        }
-        if *told || now.saturating_sub(a.at_ms) < UNKNOWN_WAIT_MS {
-            return Ok(Step::Wait);
-        }
-        *told = true;
-        return Ok(if followed(store, a, a.id, None).await?.is_some() {
-            Step::Save
-        } else {
-            Step::Wake {
-                why: "no work session linked yet and the room has had no follow-up for an hour"
-                    .into(),
-                again: true,
-                slot: "when:check".into(),
-            }
-        });
-    };
-    let since = a.at_ms;
-    let trigger = store
-        .read(move |r| {
-            if let Some(event) = r.work_end_after(&k, since)? {
-                return Ok(Some(event));
-            }
-            Ok(r.lane_closed(&k)?
-                .filter(|at| *at >= since)
-                .map(|at| (at, "work.closed".into())))
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-    if let Some((at, how)) = trigger.filter(|(at, _)| at.saturating_sub(a.at_ms) < WATCH_MS) {
-        if now < at.saturating_add(GRACE_MS) {
-            return Ok(if moved { Step::Save } else { Step::Wait });
-        }
-        return Ok(if followed(store, a, a.id, Some(at)).await?.is_some() {
-            Step::Done
-        } else {
-            Step::Wake {
-                why: format!(
-                    "work session {} reported or ended ({how}) at {}, with no follow-up",
-                    key.as_deref().unwrap_or_default(),
-                    when(at)
-                ),
-                again: false,
-                slot: "when:report".into(),
-            }
-        });
-    }
-    Ok(if now.saturating_sub(a.at_ms) >= WATCH_MS {
-        Step::Done
-    } else if moved {
-        Step::Save
-    } else {
-        Step::Wait
-    })
 }
 
 fn when(ms: i64) -> String {

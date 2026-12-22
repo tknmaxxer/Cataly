@@ -12,6 +12,8 @@
 #[path = "lead/progress_report.rs"]
 mod progress_report;
 mod support;
+#[path = "lead/waits.rs"]
+mod waits;
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
@@ -713,6 +715,60 @@ fn sleepy_hub(fixtures: &[&str], sleep: &str, lead: &str, config: &str) -> TestH
         work.display()
     ));
     hub
+}
+
+#[test]
+fn status_tracks_overlapping_tools_without_exposing_their_arguments() {
+    use serde_json::json;
+    let mut hub = sleepy_hub(&["hold-busy"], "0s", "", "");
+    hub.fixture("omp", "hold", Some("ACTIVE"));
+    hub.start();
+    taking_input(&hub, &Value::Null);
+    hub.json(&["chat", "send", "ACTIVE", "--json"]);
+    let session = hub.until(Duration::from_secs(10), || {
+        let v = lead_view(&hub);
+        (v["session"]["status"] == "working").then(|| v["session"]["session_id"].clone())
+    });
+    let (mut bridge, _) = support::LeadBridge::connect(&hub);
+    let mut seq = 0;
+    let mut event = |kind: &str, call: &str| {
+        seq += 1;
+        bridge.send(
+            "bridge.event",
+            &json!({"kind": kind, "seq": seq, "session": session,
+            "call": call, "tool": "private-name", "cwd": "private-path"}),
+        );
+        bridge.call("bridge.ping", &json!({}));
+    };
+    let active = |reason: &str, count: usize| {
+        for view in [lead_view(&hub), hub.json(&["status", "--json"])] {
+            let waits = &view["waits"];
+            assert!(!waits.to_string().contains("private-"));
+            let found = waits
+                .as_array()
+                .and_then(|rows| rows.iter().find(|w| w["phase"] == "execution"));
+            if count == 0 {
+                assert!(found.is_none(), "{waits}");
+            } else {
+                let clock = found.unwrap_or_else(|| panic!("missing {reason}: {waits}"));
+                assert_eq!(clock["reason"], reason);
+                assert_eq!(clock["count"], count);
+                assert!(clock["elapsed_ms"].is_u64());
+            }
+        }
+    };
+    event("turn_start", "");
+    active("model_turn", 1);
+    event("tool_execution_start", "private-1");
+    event("tool_execution_start", "private-2");
+    event("tool_execution_start", "private-2");
+    active("tool_running", 2);
+    event("tool_execution_end", "private-1");
+    active("tool_running", 1);
+    event("dropped", "");
+    active("", 0);
+    hub.fixture("omp", "release", Some(""));
+    assert!(hub.stop().success());
 }
 
 fn lead_view(hub: &TestHub) -> Value {

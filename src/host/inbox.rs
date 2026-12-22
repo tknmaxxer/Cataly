@@ -728,10 +728,49 @@ impl Mailbox {
         self.store.read(move |r| r.inbox_row(id)).await
     }
 
-    /// The receipt of an inbox row now.
+    /// A failed read is not a missing receipt: the relay must leave the hand-off queued.
+    pub(crate) async fn lookup(&self, request_id: &str) -> Result<Option<Receipt>, String> {
+        let target = self.target.clone();
+        let request = request_id.to_owned();
+        self.store
+            .read(move |r| {
+                let Some(found) = r.receipt(&target, &request)? else {
+                    return Ok(None);
+                };
+                let Some(id) = found.inbox_id else {
+                    return Ok(Some(Receipt {
+                        request_id: Some(request),
+                        inbox_id: None,
+                        state: ReceiptState::Duplicate,
+                        delivery_id: None,
+                        reason: None,
+                    }));
+                };
+                let row = r.inbox_row(id)?;
+                Ok(Some(receipt_of(Some(request), row.as_ref())))
+            })
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// Admission already committed. Do not signal refusal or delivery if readback fails.
     pub(crate) async fn receipt(&self, request_id: Option<String>, id: i64) -> Receipt {
-        let row = self.row(id).await.ok().flatten();
-        receipt_of(request_id, row.as_ref())
+        match self.row(id).await {
+            Ok(row) => receipt_of(request_id, row.as_ref()),
+            Err(error) => {
+                crate::log::warn(
+                    "inbox receipt not read",
+                    &[("target", &self.target), ("error", &error.to_string())],
+                );
+                Receipt {
+                    request_id,
+                    inbox_id: Some(id),
+                    state: ReceiptState::Waiting,
+                    delivery_id: None,
+                    reason: Some("stored; delivery not yet verified".into()),
+                }
+            }
+        }
     }
 
     /// Open entries with their 1-based index.
@@ -1535,6 +1574,35 @@ mod tests {
             session,
             dir,
         )
+    }
+
+    #[tokio::test]
+    async fn unreadable_inbox_does_not_confirm_a_stored_request() {
+        let (store, _writer, dir) = open_temp("unreadable-inbox");
+        let mailbox = Mailbox {
+            target: LEAD.into(),
+            store,
+        };
+        let (_, id) = mailbox
+            .admit(&owner("still waiting", Some("r1")))
+            .await
+            .unwrap();
+        let id = id.unwrap();
+        let db = rusqlite::Connection::open(dir.join("cataly.db")).unwrap();
+        db.execute_batch("ALTER TABLE inbox RENAME TO unavailable")
+            .unwrap();
+        let receipt = mailbox.receipt(Some("r1".into()), id).await;
+        assert_eq!(receipt.state, ReceiptState::Waiting);
+        assert_eq!(receipt.inbox_id, Some(id));
+        assert!(receipt.reason.is_some());
+        assert!(mailbox.lookup("r1").await.is_err());
+        db.execute_batch("ALTER TABLE unavailable RENAME TO inbox")
+            .unwrap();
+        let restored = mailbox.receipt(Some("r1".into()), id).await;
+        assert_eq!(restored.state, ReceiptState::Waiting);
+        assert!(restored.reason.is_none());
+        assert_eq!(mailbox.lookup("r1").await.unwrap(), Some(restored));
+        assert_eq!(mailbox.lookup("unknown").await.unwrap(), None);
     }
 
     #[tokio::test]

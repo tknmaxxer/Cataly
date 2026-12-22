@@ -161,8 +161,8 @@ fn said(key: &str, what: &str) -> Said {
             "A report could not be posted in its thread.",
         ),
         "last words not posted" => (
-            "턴을 마치며 남긴 말을 스레드에 올리지 못했습니다.",
-            "What it said at the end of a turn could not be posted in its thread.",
+            "마지막 답변이 게시됐는지 확인하지 못했습니다. 작업 세션과 스레드를 확인한 뒤 답변이 없으면 다시 요청하세요.",
+            "The final reply could not be confirmed. Check the work session and thread before asking again.",
         ),
         "worker note not posted" => (
             "작업 PC 소식을 스레드에 올리지 못했습니다.",
@@ -664,7 +664,10 @@ mod tests {
             words: "Waiting on the deploy window.".into(),
             assistant: None,
         };
-        rig.lanes.turn_words("a-1", turn).await;
+        rig.lanes
+            .keep("a-1", |rec| rec.handle = Some("child".into()))
+            .await;
+        rig.lanes.turn_words("a-1", "child", turn).await;
         assert_eq!(rig.posts(), NO_POSTS);
         let event = rig.event();
         assert_eq!(event.kind, "work.message");

@@ -324,6 +324,9 @@ pub(crate) struct Status {
     /// The owner panel's people section, requested for text status only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) summary: Option<String>,
+    /// Active turns and outstanding work. Older hubs only send the people summary.
+    #[serde(default)]
+    pub(crate) waits: Vec<Wait>,
     /// The sessions this hub brought back at start (DESIGN decision 9); `None` while recovering.
     #[serde(default)]
     pub(crate) resumed: Option<Resumed>,
@@ -333,6 +336,22 @@ pub(crate) struct Status {
     /// Live bridge-reported owner integrations, one entry per reporting session.
     #[serde(default)]
     pub(crate) tools: Vec<ToolCapabilities>,
+}
+
+/// One status clock, shared by hub, chat, work and relay status. Reasons are fixed codes,
+/// never user content. A missing clock means the start of the wait was not observed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Wait {
+    pub(crate) phase: String,
+    pub(crate) reason: String,
+    pub(crate) count: usize,
+    pub(crate) since_ms: Option<i64>,
+    pub(crate) elapsed_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) relay: Option<String>,
+    /// Only on the owner's relay status: the oldest affected request in this group.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reference: Option<String>,
 }
 
 /// Non-stock tools currently active in one hosted session, as reported by OMP's public API.

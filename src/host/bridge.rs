@@ -5,7 +5,10 @@
 //! The hub reuses accepted connections for model resolution and opted-in project memory sync.
 //! Terminal session commands otherwise stay with their own port.
 
+mod activity;
 mod calls;
+
+pub(crate) use activity::Execution;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -60,6 +63,7 @@ struct Link {
     key: String,
     role: Role,
     view: LinkView,
+    activity: activity::Activity,
     /// What the bridge last proved about the session's model; kept across reconnects.
     resolution: Option<Resolution>,
 }
@@ -220,6 +224,7 @@ impl Links {
             Link {
                 key: key.to_string(),
                 role,
+                activity: activity::Activity::default(),
                 view: LinkView {
                     connected: true,
                     session: Some(session.to_string()).filter(|s| !s.is_empty()),
@@ -288,20 +293,49 @@ impl Links {
         }
     }
 
-    /// Notes an event: its number, a new session ID, events the bridge had to drop.
-    pub(crate) fn observe(&self, handle: &str, seq: u64, session: Option<&str>, dropped: u64) {
+    /// A superseded socket cannot change the current conversation or its execution clock.
+    pub(crate) fn observe(&self, handle: &str, key: &str, event: &Value) {
         let mut inner = self.lock();
-        let session = session.filter(|s| !s.is_empty());
-        if let Some(link) = inner.links.get_mut(handle) {
+        let Some(link) = inner
+            .links
+            .get_mut(handle)
+            .filter(|l| l.key == key && l.view.connected)
+        else {
+            return;
+        };
+        let seq = event["seq"].as_u64().unwrap_or(0);
+        let session = event["session"].as_str().filter(|s| !s.is_empty());
+        if let Some(s) = session
+            && link.view.session.as_deref() != Some(s)
+        {
+            link.view.session = Some(s.to_owned());
+            link.activity = activity::Activity::default();
+        }
+        if event["kind"] == "dropped" {
+            link.view.dropped = link
+                .view
+                .dropped
+                .saturating_add(event["count"].as_u64().unwrap_or(0));
+        }
+        if seq == 0 || seq > link.view.last_seq {
+            link.activity.observe(event);
             link.view.last_seq = link.view.last_seq.max(seq);
-            link.view.dropped += dropped;
-            if let Some(s) = session {
-                link.view.session = Some(s.to_string());
-            }
         }
         if let (Some(query), Some(s)) = (inner.queries.get_mut(handle), session) {
             s.clone_into(&mut query.session);
         }
+    }
+
+    pub(crate) fn execution(&self, snapshot: &super::Snapshot) -> Option<Execution> {
+        if !snapshot.in_turn() || !snapshot.dialogs.is_empty() {
+            return None;
+        }
+        let inner = self.lock();
+        let link = inner.links.get(&snapshot.handle)?;
+        if !link.view.connected || link.view.session.as_ref()? != snapshot.session_id.as_ref()? {
+            return None;
+        }
+        link.activity.current()
     }
 
     /// Opens an accepted main-agent connection with `key` to the hub's model query; `hello` says
@@ -673,7 +707,11 @@ mod tests {
         links.connect("h1", Role::Lead, "k1", "s1");
         assert_eq!(links.by_key("k1"), Some(("h1".into(), Role::Lead)));
         assert_eq!(links.by_key(""), None);
-        links.observe("h1", 7, Some("s2"), 3);
+        links.observe(
+            "h1",
+            "k1",
+            &json!({"seq":7, "session":"s2", "kind":"dropped", "count":3}),
+        );
         let v = links.view("h1");
         assert!(v.connected && v.last_seq == 7 && v.dropped == 3);
         assert_eq!(v.session.as_deref(), Some("s2"));

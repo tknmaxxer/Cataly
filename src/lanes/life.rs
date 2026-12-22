@@ -759,7 +759,7 @@ impl<R: Runtime> Lanes<R> {
     /// Follows one lane session: lost on an exit not asked for (LANE req. 67), the held-lane turn
     /// notice once per active stretch (LANE req. 47), inbox flushes at turn end, shortly after a user
     /// message and on a beat while a written batch is unconfirmed, oversight wakes, and the lane's
-    /// last words of a turn that made no report go to its thread ([`Lanes::turn_words`]).
+    /// last words not covered by a report go to its thread ([`Lanes::turn_words`]).
     #[allow(clippy::too_many_lines)]
     pub(super) async fn watch(self: Arc<Self>, key: String, session: Arc<R::Session>) {
         let mut events = session.subscribe();
@@ -803,7 +803,10 @@ impl<R: Runtime> Lanes<R> {
             rechecks.follow(&event);
             if let Some(turn) = spoken.follow(&event) {
                 let (lanes, key) = (Arc::clone(&self), key.clone());
-                crate::sys::spawn_detached(async move { lanes.turn_words(&key, turn).await });
+                let handle = session.snapshot().handle.clone();
+                crate::sys::spawn_detached(
+                    async move { lanes.turn_words(&key, &handle, turn).await },
+                );
             }
             match event {
                 SessionEvent::TurnStarted => {

@@ -84,9 +84,19 @@ operator who configures the daemon (in practice the same person).
 9. Gateway THREAD_CREATE adds a followed thread when its parent is listed. THREAD_UPDATE with
    the archived flag set, and THREAD_DELETE, stop following it. Stopping never deletes its read
    position or its queued messages; queued messages for an archived thread are still delivered.
-10. A message arriving from an unknown thread triggers one bounded channel lookup (5 s). If the
-    channel is a thread under a listed parent it is adopted at once. Lookup results, positive or
-    negative, are cached for at most 256 threads, least recently used first out.
+10. With thread following on, an owner message from an unknown channel starts a channel lookup
+    outside Gateway dispatch. Only a confirmed thread under a parent watched both at arrival and
+    at admission qualifies. Neither a later live message nor a catch-up read may pass the pending
+    owner message. Each lookup has 5 s; transient failures retry with the backoff in req. 34.
+    A new thread can briefly return 403 or 404: retry rather than cache the refusal. After three
+    refusals report the failed message and the permissions to check. Cache confirmed results for
+    at most 256 channels, least recently used first out.
+    Persist only the channel, message and original watch IDs until scope is confirmed, for at most
+    256 messages. Keep up to 1 MiB of original messages in memory across those lookups. After a
+    restart or beyond that budget, fetch the exact message only after verifying the parent and
+    recheck the IDs and owner. Report edits that prevent recovery, lookup failures and capacity
+    errors without message text. Remove the pending record after arrival admission (req. 25),
+    confirmed exclusion from scope or reported terminal failure.
 11. A listed channel that returns 403 or 404 fails start-up with a message naming the missing
     permission (View Channel, Read Message History). A followed thread that returns 403 or 404 is
     silently dropped from scope until it shows up again in an active-thread listing.
@@ -224,6 +234,9 @@ operator who configures the daemon (in practice the same person).
     keyed by (session, channel, message), so a repeat is a no-op, and the session is woken. If the
     session is closing, or its identity cannot be verified, the message is held. If the session is
     stopped and waking stopped sessions is enabled, the daemon starts it and then delivers.
+    When one session serves both its own thread and a category, pin the destination before
+    waiting. Keep a question for the other answer route out of the occupied batch and turn.
+    Further messages on the active route can still steer that turn.
 43. A held message keeps the read position where it is; the next handling round retries it. Holds
     are per conversation; other conversations continue.
 43a. (Added in 0.2.11, off by default.) With `[cataly] stop_words`, an owner message with no file
@@ -363,6 +376,7 @@ operator who configures the daemon (in practice the same person).
 - The (bot ID, owner ID) pair the state belongs to.
 - Per conversation: read position, parent channel if a followed thread, and held status.
 - The arrival queue with each item's read position at arrival and parent channel.
+- Pending thread scope checks (IDs only, req. 10).
 - Whether a catch-up read is owed.
 - Delivery attempts and delivered records (identity, envelope hash, target session file and
   process, outcome) within the retention of req. 52.

@@ -122,16 +122,21 @@ impl Hub {
     async fn status(&self, show_people: bool) -> Result<Status, crate::store::StoreError> {
         let (config, config_error) = self.jobs.ctx().config_status();
         let intake = config.discord.intake();
-        let (last_event_id, queue) = self
-            .store
-            .read(move |r| {
+        let (view, status) = tokio::join!(
+            self.lead.view(),
+            self.store.read(move |r| {
                 Ok((
                     r.last_event_id()?,
                     intake.then(|| r.queue_summary("discord")).transpose()?,
+                    r.relay_waits(None)?,
                 ))
             })
-            .await?;
+        );
+        let (last_event_id, queue, outstanding) = status?;
         let now = now_ms();
+        let at = dispatch::waits::At(now);
+        let mut waits = at.lead(&view, &self.links);
+        waits.extend(at.relays(outstanding, false));
         let discord_intake = queue
             .map(|q| crate::jobs::owner::health::discord_check(&self.discord.health(), q, now));
         let omp = self.jobs.ctx().omp.report().map(|r| (*r).clone());
@@ -140,12 +145,7 @@ impl Hub {
             None => Some("OMP has not been probed yet".into()),
         };
         let workers = self.workers.list();
-        let view = if config.lead.is_some() || show_people {
-            Some(self.lead.view().await)
-        } else {
-            None
-        };
-        let lead = config.lead.as_ref().zip(view.as_ref()).map(|(lead, view)| {
+        let lead = config.lead.as_ref().map(|lead| {
             let phase = match &view.asleep {
                 Some(a) => format!("asleep since {}", crate::jobs::instant_text(a.since_ms)),
                 None => serde_json::to_value(view.phase)
@@ -155,9 +155,9 @@ impl Hub {
             };
             format!("{}, {phase}", lead.model)
         });
-        let summary = if let Some(view) = view.as_ref().filter(|_| show_people) {
+        let summary = if show_people {
             let (people, unanswered) = tokio::join!(
-                panel_people(view, &self.lanes, workers.clone(), &self.jobs),
+                panel_people(&view, &self.lanes, workers.clone(), &self.jobs),
                 self.store.read(crate::store::Reads::owed_reply_count),
             );
             Some(crate::jobs::ops::render::people_value(
@@ -189,6 +189,7 @@ impl Hub {
             sessions_refused: sessions,
             lead,
             summary,
+            waits,
             resumed: self.resumed(),
             workers,
             tools: self.links.tool_reports(None),

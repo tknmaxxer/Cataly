@@ -606,21 +606,76 @@ impl Reads {
         ).optional()
     }
 
-    /// Whether the lane recorded a report in `run` after `after` and no later than `until`.
-    pub(crate) fn reported_between(
+    /// A pending or unconfirmed delivery can still enter the next batch. A confirmed one
+    /// matters only until this child has finished its turn. Do not mix the two answer routes
+    /// (the lane's own thread vs. the category relay) in that batch or turn.
+    pub(crate) fn other_answer_route(
+        &self,
+        key: &str,
+        room: &str,
+        active: Option<(&str, i64)>,
+    ) -> rusqlite::Result<bool> {
+        self.0.query_row(
+            "SELECT EXISTS (SELECT 1 FROM lanes l JOIN handoffs h ON h.target = l.key \
+             JOIN receipts r ON (r.target, r.request_id) = (h.target, h.request_id) \
+             JOIN inbox i ON (i.id, i.target, i.created_ms) = (r.inbox_id, r.target, r.created_ms) \
+             WHERE l.key = ?1 AND l.thread LIKE 'discord:%' AND h.relay = 'discord' \
+             AND (l.thread = 'discord:' || h.room) <> (l.thread = 'discord:' || ?2) \
+             AND h.state IN ('handed', 'delivered') AND i.owner = 1 AND i.sender = 'owner' \
+             AND (i.state IN ('pending', 'sent') OR (r.session = ?3 AND i.state = 'delivered' \
+             AND EXISTS (SELECT 1 FROM deliveries d WHERE d.id = i.delivery_id \
+             AND d.handle = r.session AND d.target = l.key AND d.sent_ms >= ?4))))",
+            params![key, room, active.map(|a| a.0), active.map(|a| a.1)],
+            |r| r.get(0),
+        )
+    }
+
+    /// The newest owner batch written to this child. The inbox receipt,
+    /// not text that happens to look like a relay tag, proves the route. A sent batch may
+    /// still be queued in OMP, so its caller must verify the marker before counting it.
+    pub(crate) fn lane_owner_input(
+        &self,
+        key: &str,
+        handle: &str,
+        after: i64,
+        until: i64,
+    ) -> rusqlite::Result<Option<(String, String, bool)>> {
+        self.0.query_row(
+            "SELECT h.room, d.id, d.state = 'delivered' FROM receipts r \
+             JOIN inbox i ON (i.id, i.target, i.created_ms) = (r.inbox_id, r.target, r.created_ms) \
+             JOIN deliveries d ON d.id = i.delivery_id AND d.handle = r.session AND d.target = r.target \
+             JOIN handoffs h ON (h.target, h.request_id) = (r.target, r.request_id) \
+             WHERE r.target = ?1 AND r.session = ?2 AND h.relay = 'discord' \
+             AND h.state IN ('handed', 'delivered', 'in_doubt') AND i.owner = 1 AND i.sender = 'owner' \
+             AND i.state IN ('sent', 'delivered', 'in_doubt') AND d.sent_ms BETWEEN ?3 AND ?4 \
+             ORDER BY i.id DESC LIMIT 1",
+            params![key, handle, after, until],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).optional()
+    }
+
+    /// A report can speak only for the owner input already consumed when it was made.
+    /// Prefer a confirmed post to an uncertain one, and never count a definite refusal.
+    pub(crate) fn turn_report(
         &self,
         key: &str,
         run: &str,
         after: i64,
         until: i64,
-    ) -> rusqlite::Result<bool> {
-        self.0.query_row(
-            "SELECT EXISTS (SELECT 1 FROM reports WHERE key = ?1 AND run_id = ?2 \
-             AND at_ms > ?3 AND at_ms <= ?4)",
-            params![key, run, after, until],
-            |r| r.get(0),
-        )
+        input: Option<&str>,
+    ) -> rusqlite::Result<Option<String>> {
+        self.0
+            .query_row(
+                "SELECT relay FROM reports WHERE key = ?1 AND run_id = ?2 \
+                 AND at_ms > ?3 AND at_ms <= ?4 AND relay NOT LIKE 'failed:%' \
+                 AND (?5 IS NULL OR json_extract(evidence, '$.thread_input') = ?5) \
+                 ORDER BY relay = 'posted' DESC, relay = 'not posted' DESC, number DESC LIMIT 1",
+                params![key, run, after, until, input],
+                |r| r.get(0),
+            )
+            .optional()
     }
+
     pub(crate) fn journal(&self, source: &str) -> rusqlite::Result<Option<JournalRow>> {
         self.0
             .query_row(

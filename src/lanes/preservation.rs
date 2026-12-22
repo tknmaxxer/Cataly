@@ -360,23 +360,26 @@ impl<R: Runtime> Lanes<R> {
     }
 
     pub(super) async fn delivery_doubt(&self, rec: &Record) -> Option<String> {
-        match self.mailbox(&rec.key).in_doubt_count().await {
-            Ok(count) => {
-                if count == 0 && rec.doubt.is_none() {
-                    None
-                } else {
-                    Some(format!(
-                        "{count} delivery(s) in doubt; worktrees kept; {}",
-                        rec.doubt
-                            .as_deref()
-                            .unwrap_or("delivery outcome is unknown")
-                    ))
-                }
-            }
-            Err(error) => Some(format!(
-                "delivery state unreadable; worktrees kept: {error}"
-            )),
-        }
+        let count = self.mailbox(&rec.key).in_doubt_count().await;
+        delivery_note(rec, count.as_ref().copied())
+    }
+}
+
+pub(super) fn delivery_note(
+    rec: &Record,
+    count: Result<i64, &crate::store::StoreError>,
+) -> Option<String> {
+    match count {
+        Ok(0) if rec.doubt.is_none() => None,
+        Ok(count) => Some(format!(
+            "{count} delivery(s) in doubt; worktrees kept; {}",
+            rec.doubt
+                .as_deref()
+                .unwrap_or("delivery outcome is unknown")
+        )),
+        Err(error) => Some(format!(
+            "delivery state unreadable; worktrees kept: {error}"
+        )),
     }
 }
 

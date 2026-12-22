@@ -127,6 +127,8 @@ lane lifecycle area consumes the completion checker, the step records and the pu
 17. On acceptance the daemon delivers one wake line to the lead: lane key, kind, report ID and the first 500
     characters of the display text, plus "(truncated)" when cut. Stuck, waiting-on-owner, stopped and finished start
     a lead turn; progress is queued for the lead's next turn without starting one.
+    A watched promise to report the result separately wakes the lead on the first matching
+    report, submission or end, unless a matching follow-up already reached the promised room.
 18. The lane never sends anything into the lead's input itself.
 19. Thread relay: when the lane has a messenger thread, the daemon posts the report there unless policy holds it.
     Policy, set in config: which kinds post automatically (default all) and whether raw text may be posted (default
@@ -136,6 +138,9 @@ lane lifecycle area consumes the completion checker, the step records and the pu
     marked as not posted; the report is held ("held: Cataly's thread") and its files are not posted. The lead
     receives private paths and file references from that report and may select any for a normal answer (reqs. 67–68).
     A reference grants no permission to post and names the current local file, not a copy.
+19b. In a work session's own thread, a report cannot answer owner input that arrived after
+    the report. Post the turn's final words for that input unless a covering report was posted.
+    Do not repeat an uncertain post. If delivery cannot be confirmed, raise an actionable alert.
 20. A thread post reads "Lane update:" followed by the summary or display text, with the home directory
     shown as "~", any other absolute local path replaced by "[path removed]", web links reduced to origin and path,
     and mentions disabled. Each report ID is posted at most once.

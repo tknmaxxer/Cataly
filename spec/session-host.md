@@ -417,6 +417,13 @@ the lead session through Cataly commands, and the Cataly OMP extension running i
 109. `cataly lead status` and `cataly health` show the anchor's id and transcript, the startup phase and its elapsed
      time, the attempt count and next retry, the last attempt's stage, outcome and cleanup evidence, the last lease
      answer and the pending, sent and in-doubt counts; while held, the same text the owner was told.
+     Report concurrent waits separately: startup, queue, transcript confirmation, turn, background
+     work, holds, intake, replies and outbound posts. Show elapsed time only from a recorded start.
+     In lead and work status, a connected bridge can also identify a model turn or running tools
+     (count and age of the oldest). This measures events observed by the hub, not provider latency.
+     Do not expose arguments or call IDs. Drop the execution clock when the event stream has a gap,
+     the session changes or the link closes. An unresolved reply stays visible beyond the recent
+     message window; a healthy relay alone does not mean that it answered.
 110. After an update the hub's message says "recovering" for a lead or lane still in its recovery after the
      one-minute wait, never a final word, and a second message gives the final result (resumed or held, with what
      is kept) once it settles, at most one recovery episode later. `cataly update` says the same.

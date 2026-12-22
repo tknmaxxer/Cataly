@@ -256,6 +256,31 @@ impl<R: Runtime> Lanes<R> {
         Ok(Some(external))
     }
 
+    /// The Discord drain admits one message at a time. Keep a hand-off for the other
+    /// answer route in its room's queue: once both enter OMP, the single final answer
+    /// cannot safely be split between the category room and this lane's thread.
+    pub(crate) async fn room_waits(&self, key: &str, room: &str) -> Result<bool, String> {
+        let (key, room) = (key.to_owned(), room.to_owned());
+        let snapshot = self.snapshot(&key);
+        self.env
+            .store
+            .read(move |r| {
+                let active = snapshot.as_ref().map(|s| {
+                    // The transcript can confirm a wake before agent_start reaches the
+                    // watch. An idle snapshot only clears deliveries it postdates.
+                    let since = if s.in_turn() || !s.fresh {
+                        s.turn_ended_ms.unwrap_or(s.started_ms)
+                    } else {
+                        s.updated_ms.saturating_add(1)
+                    };
+                    (s.handle.as_str(), since)
+                });
+                r.other_answer_route(&key, &room, active)
+            })
+            .await
+            .map_err(|e| e.to_string())
+    }
+
     /// Closing prevents new hand-offs, not the readback of an answer already written.
     pub(crate) async fn answering(&self, key: &str) -> Result<Option<Record>, String> {
         Ok(self.open_row(key).await?.map(|(rec, _)| rec).filter(|rec| {
@@ -270,7 +295,8 @@ impl<R: Runtime> Lanes<R> {
 
     /// Whether the turn of `rec` containing this event answers a category's message, so the
     /// relay posts those words as the message's reply and the work session's thread does not get
-    /// them too. An unreadable file answers none.
+    /// them too. If the route cannot be read, never publish potentially private words
+    /// in the work thread. The relay still has the original request and its outbox.
     pub(super) async fn relay_answers(
         &self,
         rec: &Record,
@@ -280,23 +306,43 @@ impl<R: Runtime> Lanes<R> {
         if rec.worker.is_some() || rec.runtime != crate::config::session::RuntimeKind::Headless {
             return false;
         }
-        let (Some(file), Some(message)) = (rec.session_file.clone(), message) else {
-            return false;
-        };
+        match self.category_answer(rec, after, message).await {
+            Ok(external) => external,
+            Err(why) => {
+                self.alert_home(&rec.key, "last words not posted", &why, true)
+                    .await;
+                true
+            }
+        }
+    }
+
+    async fn category_answer(
+        &self,
+        rec: &Record,
+        after: i64,
+        message: Option<crate::host::AssistantMessage>,
+    ) -> Result<bool, String> {
         let key = rec.key.clone();
         let own = rec.discord_thread().map(str::to_owned);
-        let Ok(true) = self
+        if !self
             .env
             .store
             .read(move |r| r.has_external_handoff(NAME, &key, own.as_deref(), after))
             .await
-        else {
-            return false;
+            .map_err(|e| e.to_string())?
+        {
+            return Ok(false);
+        }
+        let (Some(file), Some(message)) = (rec.session_file.clone(), message) else {
+            return Err("cannot verify which room the turn answered".into());
         };
-        let Ok(bounds) = self.env.store.answer_bounds(file.clone()).await else {
-            return false;
-        };
-        let Ok(Ok(Some(tag))) = tokio::task::spawn_blocking(move || {
+        let bounds = self
+            .env
+            .store
+            .answer_bounds(file.clone())
+            .await
+            .map_err(|e| e.to_string())?;
+        let Some(tag) = tokio::task::spawn_blocking(move || {
             crate::omp::transcript::reply_request(
                 Path::new(&file),
                 &message,
@@ -305,14 +351,16 @@ impl<R: Runtime> Lanes<R> {
             )
         })
         .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?
         else {
-            return false;
+            return Ok(false);
         };
         let Some((_, room, message)) = crate::hub::owner::cited(&tag) else {
-            return false;
+            return Ok(false);
         };
         if rec.discord_thread() == Some(room) {
-            return false;
+            return Ok(false);
         }
         // The relay may already have posted this answer. Check the hand-off, not its progress.
         let (room, message) = (room.to_owned(), message.to_owned());
@@ -320,7 +368,8 @@ impl<R: Runtime> Lanes<R> {
             .store
             .read(move |r| r.handoff(NAME, &room, &message))
             .await
-            .is_ok_and(|h| h.is_some_and(|h| h.target == rec.key))
+            .map(|h| h.is_some_and(|h| h.target == rec.key))
+            .map_err(|e| e.to_string())
     }
 }
 

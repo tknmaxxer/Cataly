@@ -699,6 +699,115 @@ fn a_new_watch_catches_up_its_active_threads_from_the_reload() {
     assert!(hub.stop().success());
 }
 
+/// The first lookup exhausts the REST client's three tries. A later pass and RESUMED
+/// must not move the cursor beyond the owner message that prompted the lookup.
+#[test]
+fn a_failed_thread_lookup_survives_a_live_pass_and_resume() {
+    let fake = FakeDiscord::start();
+    let mut hub = hub(&fake, &[CH], "");
+    hub.start();
+    ready(&hub, &fake);
+    let lookup = format!("/channels/{THIRD}");
+    fake.fail_reads_times(&lookup, 503, 3);
+    let first = fresh(1);
+    fake.say(FakeDiscord::message(
+        THIRD,
+        first,
+        OWNER,
+        "before discovery",
+    ));
+    fake.wait(WAIT, |f| (f.calls("GET", &lookup).len() >= 3).then_some(()));
+    fake.start_thread(CH, THIRD, OWNER);
+    fake.say(FakeDiscord::message(THIRD, first + 1, OTHER, "later pass"));
+    fake.gw(Gw::Op7);
+    fake.wait_connections(2, WAIT);
+    fake.wait(WAIT, |f| {
+        f.calls("GET", &format!("{lookup}/messages")).pop()
+    });
+    answered(&fake, THIRD, first);
+    ready(&hub, &fake);
+    assert_eq!(replies_to(&fake, THIRD, first).len(), 1);
+    assert!(replies_to(&fake, THIRD, first + 1).is_empty());
+    assert!(hub.stop().success());
+}
+
+/// The first response never arrives; the next says the thread is not visible yet.
+/// No history, active listing, later message or reconnect can rescue this request.
+#[test]
+fn a_timed_out_thread_lookup_retries_without_discovery() {
+    let fake = FakeDiscord::start();
+    let mut hub = hub(&fake, &[CH], "");
+    hub.start();
+    let panel = ready(&hub, &fake);
+    fake.channel(THIRD, 11, Some(CH));
+    let lookup = format!("/channels/{THIRD}");
+    let held = fake.hold("GET", &lookup);
+    let first = fresh(1);
+    let text = "private pending request";
+    fake.fail_reads(&format!("{lookup}/messages"), 404);
+    fake.fail_reads(&format!("{lookup}/messages/{first}"), 404);
+    fake.say(FakeDiscord::message(THIRD, first, OWNER, text));
+    fake.wait(WAIT, |f| f.calls("GET", &lookup).pop());
+    fake.fail_reads_times(&lookup, 404, 1);
+
+    // Discord invalidates an interaction if its initial callback takes three seconds.
+    let sent = std::time::Instant::now();
+    assert_eq!(press(&fake, OWNER, &panel)["type"], 4);
+    let callback = fake.calls("POST", "/callback").pop().unwrap();
+    assert!(callback.received_at.duration_since(sent) < Duration::from_secs(3));
+    let status = hub.until(WAIT, || {
+        let s = hub.json(&["status", "discord", "--json"]);
+        s["health"]["last_error"]
+            .as_str()?
+            .contains(&first.to_string())
+            .then_some(s)
+    });
+    assert!(!status.to_string().contains(text));
+    answered(&fake, THIRD, first);
+    drop(held);
+    assert_eq!(fake.bot_messages(THIRD).len(), 1);
+    assert_eq!(replies_to(&fake, THIRD, first).len(), 1);
+    assert_eq!(fake.connections().len(), 1);
+    assert!(hub.stop().success());
+}
+
+/// No thread event or active listing rescues this message. A stalled lookup must
+/// not stall other Gateway traffic; after a crash only the watched parent qualifies.
+#[test]
+fn a_pending_thread_lookup_survives_a_crash_without_blocking_other_rooms() {
+    let fake = FakeDiscord::start();
+    let mut hub = hub(&fake, &[CH], "");
+    hub.start();
+    ready(&hub, &fake);
+    fake.channel(THIRD, 11, Some(CH));
+    fake.channel(CATEGORY, 11, Some(NEW));
+    let lookup = format!("/channels/{THIRD}");
+    let held = fake.hold("GET", &lookup);
+    let first = fresh(1);
+    fake.say(FakeDiscord::message(THIRD, first, OWNER, "while hidden"));
+    fake.wait(WAIT, |f| f.calls("GET", &lookup).pop());
+    fake.say(FakeDiscord::message(CATEGORY, first + 1, OWNER, "outside"));
+    let other = fresh(3);
+    fake.say(FakeDiscord::message(CH, other, OWNER, "unrelated"));
+    answered(&fake, CH, other);
+    assert!(replies_to(&fake, THIRD, first).is_empty());
+    hub.crash();
+    drop(held);
+    hub.start();
+    answered(&fake, THIRD, first);
+    fake.wait(WAIT, |f| {
+        f.calls("GET", &format!("/channels/{CATEGORY}")).pop()
+    });
+    ready(&hub, &fake);
+    assert!(
+        fake.calls("GET", &format!("/channels/{CATEGORY}/messages"))
+            .is_empty()
+    );
+    assert!(replies_to(&fake, CATEGORY, first + 1).is_empty());
+    assert_eq!(replies_to(&fake, THIRD, first).len(), 1);
+    assert!(hub.stop().success());
+}
+
 /// Losing history on one resume does not end a continuous watch or reset its position.
 #[test]
 fn the_next_resume_recovers_a_watch_after_a_history_404() {

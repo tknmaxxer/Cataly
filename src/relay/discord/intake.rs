@@ -35,6 +35,8 @@ use crate::store::relay::{Arrived, QueueRow, RelayDone, RelayWrite};
 use crate::sys::backoff::Backoff;
 use crate::sys::now_ms;
 
+mod adoption;
+
 /// The relay's store key.
 pub(crate) const NAME: &str = "discord";
 /// Catch-up pages of 100 messages read at most per room (DISC-IN req. 32).
@@ -269,8 +271,10 @@ struct Scope {
     missing: HashMap<Snowflake, Missing>,
     /// Followed thread -> its listed parent.
     threads: HashMap<Snowflake, Snowflake>,
-    /// Recent lookups of unknown channels: the parent when it is a thread under a listed channel.
+    /// Confirmed channel metadata only; the current watch is checked separately.
     lookups: VecDeque<(Snowflake, Option<Snowflake>)>,
+    /// Owner messages waiting for proof of their thread's parent, not yet admitted.
+    pending: adoption::Pending,
     /// The first active-thread listing of this run is done.
     listed_once: bool,
     /// Live passes must not overtake owner messages still undiscovered by REST.
@@ -455,7 +459,10 @@ pub(crate) async fn run<T: Runtime>(
                 // This connection can outlive many unrelated config reloads.
                 drop(config);
                 match started {
-                    Ok(intake) => intake.serve(stop, rx).await,
+                    Ok(intake) => tokio::select! {
+                        stop = Arc::clone(&intake).serve(stop, rx) => stop,
+                        stop = intake.resolve_threads() => stop,
+                    },
                     Err(stop) => stop,
                 }
             }
@@ -491,8 +498,9 @@ pub(crate) struct Intake<T: Runtime> {
     scope: Mutex<Scope>,
     /// What the Gateway showed of live requests and threads, shared with the relay's lookup.
     threadless: Arc<Threadless>,
-    /// Serializes owner admission and clearing the durable catch-up flag.
+    /// Serializes owner admission, pending lookup commits and clearing the catch-up flag.
     admission: tokio::sync::Mutex<()>,
+    lookup_changed: Notify,
     pub(super) wake: Notify,
     started_ms: i64,
     /// When the current connection was established, for the catch-up latency.
@@ -631,6 +639,7 @@ impl<T: Runtime> Intake<T> {
             scope: Mutex::default(),
             threadless,
             admission: tokio::sync::Mutex::new(()),
+            lookup_changed: Notify::new(),
             wake: Notify::new(),
             started_ms: now_ms(),
             established: Mutex::new(None),
@@ -649,6 +658,7 @@ impl<T: Runtime> Intake<T> {
 
     async fn recover(self: &Arc<Self>, channels: &[Snowflake]) -> Result<(), Stop> {
         self.close_left_open().await;
+        self.restore_lookups().await?;
         let known: HashSet<String> = self
             .store
             .read(|r| r.positions(NAME))
@@ -1218,7 +1228,7 @@ impl<T: Runtime> Intake<T> {
                 scope.listed.get(&parent).and_then(|p| p.added_after)
             };
             let room = thread.to_string();
-            if !known.contains(&room) {
+            if !known.contains(&room) && !self.scope().pending.contains(thread) {
                 let position = if let Some(after) = since {
                     thread.seq().max(after)
                 } else if first {
@@ -1231,14 +1241,17 @@ impl<T: Runtime> Intake<T> {
                 } else {
                     thread.seq().max(Snowflake::at_ms(self.started_ms))
                 };
-                let _ = self
-                    .write(RelayWrite::Baseline {
-                        relay: NAME.into(),
-                        room,
-                        position,
-                        parent: Some(parent.to_string()),
-                    })
-                    .await;
+                // The first owner event can arrive while the newest-message read runs.
+                if !self.scope().pending.contains(thread) {
+                    let _ = self
+                        .write(RelayWrite::Baseline {
+                            relay: NAME.into(),
+                            room,
+                            position,
+                            parent: Some(parent.to_string()),
+                        })
+                        .await;
+                }
             }
             threads.insert(thread, parent);
         }
@@ -1341,6 +1354,10 @@ impl<T: Runtime> Intake<T> {
         room: Snowflake,
         parent: Option<Snowflake>,
     ) -> Result<bool, HistoryError> {
+        // A pending live owner may still be absent from the history snapshot.
+        if self.scope().pending.contains(room) {
+            return Ok(false);
+        }
         let positions = self
             .store
             .read(|r| r.positions(NAME))
@@ -1348,6 +1365,9 @@ impl<T: Runtime> Intake<T> {
             .unwrap_or_default();
         let Some(pos) = positions.iter().find(|p| p.room == room.to_string()) else {
             let position = self.newest(room).await?;
+            if self.scope().pending.contains(room) {
+                return Ok(false);
+            }
             let _ = self
                 .write(RelayWrite::Baseline {
                     relay: NAME.into(),
@@ -1417,6 +1437,9 @@ impl<T: Runtime> Intake<T> {
         }
         gathered.reverse();
         for m in gathered {
+            if self.scope().pending.contains(room) {
+                return Ok(false);
+            }
             if !self.take(&m, room, parent, None).await {
                 return Ok(false);
             }
@@ -1584,14 +1607,24 @@ impl<T: Runtime> Intake<T> {
         let Some((message, channel)) = types::ids(&raw) else {
             return;
         };
-        let room = self.scope().room(channel);
+        let room = {
+            let scope = self.scope();
+            if scope.pending.contains(channel) {
+                InScope::No
+            } else {
+                scope.room(channel)
+            }
+        };
         let parent = match room {
             InScope::Listed => None,
             InScope::Thread(parent) => Some(parent),
-            InScope::No => match self.adopt(channel, &raw).await {
-                Some(parent) => Some(parent),
-                None => return,
-            },
+            InScope::No => {
+                if self.settings().follow_threads && types::gate(&raw, &self.owners) == Gate::Owner
+                {
+                    self.defer_lookup(channel, message, &raw).await;
+                }
+                return;
+            }
         };
         // Its own MESSAGE_CREATE: any thread started from it is shown from here on.
         if parent.is_none() && types::gate(&raw, &self.owners) == Gate::Owner {
@@ -1599,55 +1632,6 @@ impl<T: Runtime> Intake<T> {
         }
         self.take(&raw, channel, parent, Some(read_at)).await;
         self.shared.set(|h| h.last_event_ms = Some(now_ms()));
-    }
-
-    /// An owner message from an unknown channel: one bounded lookup; a thread under a listed parent
-    /// is adopted (DISC-IN req. 10). Results are cached for 256 channels.
-    async fn adopt(&self, channel: Snowflake, raw: &Value) -> Option<Snowflake> {
-        if !self.settings().follow_threads || types::gate(raw, &self.owners) != Gate::Owner {
-            return None;
-        }
-        let cached = {
-            let mut scope = self.scope();
-            let hit = scope.lookups.iter().position(|(c, _)| *c == channel);
-            hit.and_then(|i| scope.lookups.remove(i))
-                .inspect(|e| scope.lookups.push_back(*e))
-        };
-        let parent = if let Some((_, parent)) = cached {
-            parent
-        } else {
-            let parent = match tokio::time::timeout(LOOKUP_TIMEOUT, self.rest.channel(channel))
-                .await
-            {
-                Ok(Ok(info)) => {
-                    let thread = matches!(info.get("type").and_then(Value::as_u64), Some(10..=12));
-                    str_field(&info, "parent_id")
-                        .and_then(Snowflake::parse)
-                        .filter(|p| thread && self.scope().listed.contains_key(p))
-                }
-                Ok(Err(e)) if e.closed() => None,
-                // A timeout or transient failure says nothing about the channel's parent.
-                _ => return None,
-            };
-            let mut scope = self.scope();
-            if scope.lookups.len() >= LOOKUPS_MAX {
-                scope.lookups.pop_front();
-            }
-            scope.lookups.push_back((channel, parent));
-            parent
-        }?;
-        let mark = channel.seq().max(Snowflake::at_ms(self.started_ms));
-        let message = types::ids(raw).map_or(i64::MAX, |(m, _)| m.seq());
-        let _ = self
-            .write(RelayWrite::Baseline {
-                relay: NAME.into(),
-                room: channel.to_string(),
-                position: mark.min(message - 1),
-                parent: Some(parent.to_string()),
-            })
-            .await;
-        self.scope().threads.insert(channel, parent);
-        Some(parent)
     }
 
     /// Thread changes (DISC-IN req. 9): a new thread under a listed parent is followed from its
@@ -1669,10 +1653,22 @@ impl<T: Runtime> Intake<T> {
             self.scope().threads.remove(&thread);
             return;
         }
-        let Some(parent) = parent.filter(|p| self.scope().listed.contains_key(p)) else {
+        let Some(parent) = parent else {
             return;
         };
-        if self.scope().threads.insert(thread, parent).is_none() {
+        let fresh = {
+            let mut scope = self.scope();
+            if !scope.listed.contains_key(&parent) {
+                return;
+            }
+            let fresh = scope.threads.insert(thread, parent).is_none();
+            if scope.pending.discovered(thread) {
+                self.lookup_changed.notify_one();
+                return;
+            }
+            fresh
+        };
+        if fresh {
             let _ = self
                 .write(RelayWrite::Baseline {
                     relay: NAME.into(),

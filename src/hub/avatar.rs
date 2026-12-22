@@ -407,7 +407,7 @@ mod tests {
 
     #[test]
     fn the_bridge_waits_for_the_op_past_the_hubs_own_deadline() {
-        let bridge = crate::hub::tool::definition(crate::omp::tools::LEAD_BRIDGE.name)["op_timeout_ms"]
+        let bridge = crate::hub::tool::definition(crate::omp::tools::LEAD_BRIDGE.name, false)["op_timeout_ms"]
             ["avatar.set"]
             .as_u64()
             .unwrap();

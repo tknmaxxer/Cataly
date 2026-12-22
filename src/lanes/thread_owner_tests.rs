@@ -193,7 +193,11 @@ async fn thread_owner_failed_fresh_launch_retires_pending_and_in_flight_requests
             .await
             .unwrap();
 
-        let old = lanes.receipt(&rec.key, "discord:room:1").await.unwrap();
+        let old = lanes
+            .receipt(&rec.key, "discord:room:1")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(old.state, ReceiptState::Failed);
         assert!(lanes.hand_off(&rec.key, message(2)).await.is_err());
         assert_eq!(store.relay(route(3)).await.unwrap(), RelayDone::ThreadMoved);

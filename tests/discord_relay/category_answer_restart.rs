@@ -688,7 +688,8 @@ fn a_category_answer_backlog_keeps_each_room_and_request() {
         (!f.calls("POST", &route).is_empty()).then_some(())
     });
     assert_eq!(fake.bot_messages(CH), Vec::<Value>::new());
-    assert_eq!(fake.bot_messages(CH2), Vec::<Value>::new());
+    fake.wait(WAIT, |f| posts_with(f, CH2, "BACKLOG_SECOND").pop());
+    assert_eq!(posts_with(&fake, CH, "BACKLOG_THIRD"), Vec::<String>::new());
     fake.unscript_in(CH);
     for &(room, marker, _) in &asked {
         fake.wait(WAIT, |f| posts_with(f, room, marker).pop());

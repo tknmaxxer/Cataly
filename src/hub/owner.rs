@@ -1084,7 +1084,7 @@ mod tests {
 
     #[test]
     fn reset_reply_wait_covers_the_child_and_termination() {
-        let tool = crate::hub::tool::definition(crate::omp::tools::LEAD_BRIDGE.name);
+        let tool = crate::hub::tool::definition(crate::omp::tools::LEAD_BRIDGE.name, false);
         let wait = tool["op_timeout_ms"]["omp.reset"].as_u64().unwrap();
         assert!(Duration::from_millis(wait) > CHILD_WAIT + 2 * KILL_GRACE);
     }

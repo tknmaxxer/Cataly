@@ -25,7 +25,7 @@ const TIMEOUT_MS: u64 = 60_000;
 /// How long `call.result` waits for a call still running, inside the bridge's wait.
 const RESULT_WAIT: Duration = Duration::from_secs(50);
 
-const DESCRIPTION: &str = "Cataly's records and watches. op is one of: answer (message: the owner message as \
+const BEFORE_WORK_MODEL: &str = "Cataly's records and watches. op is one of: answer (message: the owner message as \
     <relay>:<room>/<message> from its [<relay> <room>/<message>] tag, text, room?: Discord channel or thread ID \
     without the discord: prefix, or Telegram chat[:topic]; omit on Slack; attach?: 1 to 10 files, 24 MiB together, \
     from your working directory or an open work session's, \
@@ -109,7 +109,8 @@ const DESCRIPTION: &str = "Cataly's records and watches. op is one of: answer (m
     checks: list of {kind: command, argv, expected_exit?, pattern?, timeout?} \
     or {kind: owner, text}, thread? or thread_from? discord:<room>/<message> (a message in a work session's thread starts a new thread beside it; \
     without origin it names the owner's message), \
-    kickoff? (with thread_from: one line posted first in the new thread), cwd?, model?, look_only?, workflow?, \
+    kickoff? (with thread_from: one line posted first in the new thread), cwd?, ";
+const AFTER_WORK_MODEL: &str = ", look_only?, workflow?, \
     worktree? {path, branch, base} (the session works there), worker? (a configured worker from work.workers, only on \
     evidence: the owner named it or a platform only it has, or the repository is listed for it), \
     workspace? (empty: for work on a worker without a Git checkout; give worker and omit cwd and worktree), \
@@ -150,7 +151,13 @@ const DESCRIPTION: &str = "Cataly's records and watches. op is one of: answer (m
     [event phone.intake] data for review in trusted chat only. phone.cancel (id?): drops a waiting escalation.";
 
 /// The tool as the bridge registers it: name, description and the schema the hub's table declares.
-pub(crate) fn definition(name: &str) -> Value {
+pub(crate) fn definition(name: &str, has_work_model: bool) -> Value {
+    // The schema is shared by all operations. Only work.open needs this conditional input.
+    let model = if has_work_model {
+        "model? (omit only while [work] sets a default)"
+    } else {
+        "model (required: no [work] default at connection; give the owner's exact provider/id or ask)"
+    };
     json!({
         "name": name,
         "legacy_name": crate::omp::tools::LEAD_BRIDGE_LEGACY,
@@ -163,7 +170,7 @@ pub(crate) fn definition(name: &str) -> Value {
             "avatar.set": super::avatar::BRIDGE_WAIT_MS, "omp.reset": super::owner::RESET_BRIDGE_WAIT_MS },
         // The op the bridge names when it stops waiting for a call.
         "result_op": CALL_RESULT,
-        "description": DESCRIPTION,
+        "description": format!("{BEFORE_WORK_MODEL}{model}{AFTER_WORK_MODEL}"),
         "parameters": crate::params::parameters(crate::params::Tool::Lead),
     })
 }
@@ -235,7 +242,10 @@ async fn lane(hub: &Arc<Hub>, op: &str, input: &Value) -> Result<String, String>
 pub(crate) async fn call(hub: &Arc<Hub>, input: &Value) -> Result<String, String> {
     // Early wake overlaps the relay's commit. Wait only for the pending writes;
     // the normal store checks still have to prove the citation and its authority.
-    if p::MESSAGE.text(input).is_some() || p::ORIGIN.text(input).is_some() {
+    if p::MESSAGE.text(input).is_some()
+        || p::ORIGIN.text(input).is_some()
+        || p::THREAD_FROM.text(input).is_some()
+    {
         drop(hub.lead.handoffs.write().await);
     }
     let op = p::OP.text(input).unwrap_or_default();
@@ -613,9 +623,10 @@ mod tests {
     /// The bridge waits for an `answer` longer than the hub waits for the messenger's post.
     #[test]
     fn the_bridge_waits_for_an_answer_past_the_post_wait() {
-        let wait = definition(crate::omp::tools::LEAD_BRIDGE.name)["op_timeout_ms"]["answer"]
-            .as_u64()
-            .unwrap();
+        let wait =
+            definition(crate::omp::tools::LEAD_BRIDGE.name, false)["op_timeout_ms"]["answer"]
+                .as_u64()
+                .unwrap();
         let post = crate::relay::intake::ANSWER_WAIT.as_millis();
         assert!(u128::from(wait) > post, "{wait} <= {post}");
     }
@@ -624,7 +635,7 @@ mod tests {
     /// names the op that reads a call back.
     #[test]
     fn a_call_result_answers_inside_the_bridge_wait() {
-        let tool = definition(crate::omp::tools::LEAD_BRIDGE.name);
+        let tool = definition(crate::omp::tools::LEAD_BRIDGE.name, false);
         let wait = tool["timeout_ms"].as_u64().unwrap();
         assert!(u128::from(wait) > RESULT_WAIT.as_millis(), "{wait}");
         assert_eq!(tool["result_op"], CALL_RESULT);

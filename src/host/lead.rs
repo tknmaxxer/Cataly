@@ -45,7 +45,7 @@ use crate::omp::launch::Target;
 use crate::omp::transcript::{self, Folder};
 use crate::proto::LeadStart;
 use crate::store::Store;
-use crate::store::host::{HostWrite, SessionRow, SessionUpdate};
+use crate::store::host::{HostWrite, InboxStatus, SessionRow, SessionUpdate};
 use crate::store::lead::LeadWrite;
 use crate::sys::latency::Latency;
 use crate::sys::now_ms;
@@ -113,6 +113,9 @@ pub(crate) struct View {
     pub(crate) notes: usize,
     pub(crate) sent: usize,
     pub(crate) in_doubt: usize,
+    /// Source of the inbox counts and timing evidence for status, never the message bodies.
+    #[serde(skip)]
+    pub(crate) inbox: Option<InboxStatus>,
     /// The session kept while the lead is asleep, and since when.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) asleep: Option<Asleep>,
@@ -2248,26 +2251,7 @@ impl<R: Runtime> Lead<R> {
 
     /// The receipt of an earlier request ID; `None` when the ID is unknown.
     pub(crate) async fn receipt(&self, request_id: &str) -> Result<Option<Receipt>, String> {
-        let rid = request_id.to_string();
-        let found = self
-            .env
-            .store
-            .read(move |r| r.receipt(LEAD, &rid))
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok(match found {
-            None => None,
-            Some(crate::store::host::StoredReceipt { inbox_id: None, .. }) => Some(Receipt {
-                request_id: Some(request_id.into()),
-                inbox_id: None,
-                state: inbox::ReceiptState::Duplicate,
-                delivery_id: None,
-                reason: None,
-            }),
-            Some(crate::store::host::StoredReceipt {
-                inbox_id: Some(id), ..
-            }) => Some(self.mailbox.receipt(Some(request_id.into()), id).await),
-        })
+        self.mailbox.lookup(request_id).await
     }
 
     /// Decision 15 recovery: whether an owner request that an earlier hub run may have written
@@ -2396,28 +2380,25 @@ impl<R: Runtime> Lead<R> {
                     reads.lead_target(pin.as_deref())?,
                     reads.startup_episode(LEAD)?,
                     phase != Phase::Live && reads.meta(QUOTA_KEY)?.is_some_and(|q| !q.is_empty()),
+                    reads.inbox_status(LEAD)?,
                 ))
             })
             .await;
-        let (anchor, recovery, kept_quota) = match metadata {
-            Ok((selected, recovery, quota)) => (anchor_view(selected), recovery, quota),
+        let (anchor, recovery, kept_quota, inbox) = match metadata {
+            Ok((selected, recovery, quota, inbox)) => {
+                (anchor_view(selected), recovery, quota, Some(inbox))
+            }
             Err(error) => {
-                reason = Some(format!("identity/recovery status unavailable: {error}"));
-                (None, None, false)
+                reason = Some(format!(
+                    "identity/recovery/inbox status unavailable: {error}"
+                ));
+                (None, None, false, None)
             }
         };
         let notice = (phase == Phase::Held).then(|| {
             let (_, why) = notice::hold(recovery.as_ref(), reason.as_deref().unwrap_or("held"));
             notice::held_text(language, &why, anchor.as_ref())
         });
-        let entries = self.mailbox.list().await.unwrap_or_default();
-        let count = |s: &str| entries.iter().filter(|(l, _)| l.state == s).count();
-        let pending = |wakes: bool| {
-            entries
-                .iter()
-                .filter(|(l, _)| l.state == "pending" && l.wakes == wakes)
-                .count()
-        };
         let current = self.current();
         let session = current.as_ref().map(|s| (*s.snapshot()).clone());
         let mut view = View {
@@ -2426,10 +2407,11 @@ impl<R: Runtime> Lead<R> {
             quota_blocked: kept_quota
                 || session.as_ref().is_some_and(|s| s.quota_blocked.is_some()),
             session,
-            waiting: pending(true),
-            notes: pending(false),
-            sent: count("sent"),
-            in_doubt: count("in_doubt"),
+            waiting: inbox.as_ref().map_or(0, |i| i.waiting),
+            notes: inbox.as_ref().map_or(0, |i| i.notes),
+            sent: inbox.as_ref().map_or(0, |i| i.sent),
+            in_doubt: inbox.as_ref().map_or(0, |i| i.in_doubt),
+            inbox,
             asleep: self.asleep(),
             anchor,
             recovery,
@@ -2673,6 +2655,7 @@ mod tests {
             notes: 0,
             sent: 0,
             in_doubt: 0,
+            inbox: None,
             asleep: None,
             anchor: None,
             recovery: None,

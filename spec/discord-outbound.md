@@ -178,8 +178,11 @@ Totals: KEEP 12, SIMPLIFY 8, MERGE 4, DROP 4.
     When a later owner request enters the turn before that message (steered in, or in the same
     batch), the turn's final answer covers every request in it: it is posted as the reply to the
     latest request, and each earlier one is settled only after that reply is confirmed in full
-    (marked done, its owed reply closed, no reminder), unless the lead already answered it with its tool. Other input (hub notices, lane
-    reports) does not change which request the turn answers. While a turn of the session runs or
+    (marked done, its owed reply closed, no reminder), unless the lead already answered it with its tool.
+    A work session's own thread and the category rooms it serves must not share a turn:
+    leave the other route queued until the current turn and its input have drained.
+    Other input, such as hub notices or lane reports, does not change which request the turn
+    answers. While a turn of the session runs or
     waits on a dialog, a pending reply waits however long that takes, also when the request is
     still queued behind it. Once no turn runs, a pending reply with no answer is abandoned only
     when both its hand-off and the session file's last
@@ -245,7 +248,9 @@ Totals: KEEP 12, SIMPLIFY 8, MERGE 4, DROP 4.
     and no new try of a part starts. The stop waits for a try under way and the store of its
     outcome, beside the session's close and within its 30 s budget; the rest waits for the next
     start.
-28. At most one delivery is in progress per session; parts of different requests go in request order.
+28. Post queued deliveries in request order within each answering session and source room.
+    A pending part holds later retries in that conversation, including restart results, but not in
+    other rooms. Moving a reply to another destination does not change its source room.
 29. A completed outbox entry is the reply receipt: request (channel and message), ordered remote IDs,
     time. Report linking (another spec) reads it from here. Keep receipts at least 7 days.
 
@@ -280,8 +285,9 @@ Totals: KEEP 12, SIMPLIFY 8, MERGE 4, DROP 4.
 33. An obligation is settled when both a read mark (30/31) and a confirmed linked reply (16, 25 or 29)
     for that exact message exist, each no earlier than its admission. Posting in the channel, a
     reaction on another message, or an unlinked post do not settle it.
-34. Obligations admitted more than 30 minutes ago are no longer reported, so a restart after a long
-    outage does not dredge up old work. Keep at most the 200 newest obligations.
+34. The recent list and ordinary reminders cover the last 30 minutes. Status still counts
+    older outstanding obligations and identifies stalled replies without exposing their text.
+    Retain up to 200 recent entries in addition to unresolved obligations.
 35. When the lead session is about to stop (stop hook of the extension API) and open obligations
     exist, the extension asks OMP to continue once with a short notice listing at most 5 open
     requests (channel, message, time, quoted text) and how many more exist. Each obligation can cause
@@ -370,13 +376,16 @@ Totals: KEEP 12, SIMPLIFY 8, MERGE 4, DROP 4.
     created entry is refused with an explanation; nothing is recreated. Changed after 0.2.14: a
     lane's own thread from a source another lane's confirmed thread came from (req. 53) is
     journaled under that source and the lane's key, with the same replay and refusals; a pending
-    or created entry for the source still refuses every later lane from it.
+    or created entry left by a previous attempt still refuses every later lane from it.
 56. A created thread is accepted only if its parent is the expected parent, its owner is the bot, its
     type matches the parent kind, it is not journaled for another lane, and (for forums) it has a
     starter message ID. Otherwise the candidate ID is journaled and the outcome is uncertain.
 57. A pending entry whose request was definitely rejected (4xx, not uncertain) is removed so the lane
     can try again. An unreadable journal blocks all lane thread operations until a human fixes it.
-58. Lane thread operations are serialised (one at a time per daemon).
+58. Concurrent opens from one message wait for the active first creation to commit its
+    result, subject to the lane operation timeout. Independent messages and siblings with
+    their own journal entries can proceed concurrently. Waiting never permits replaying
+    an uncertain creation.
 
 ### Owner questions: forms (DISC-OUT-15)
 

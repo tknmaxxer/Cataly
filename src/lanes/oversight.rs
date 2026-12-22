@@ -90,14 +90,16 @@ impl<R: Runtime> Lanes<R> {
         let uploads = attach::of_report(rec, &r.attach)?;
         let needs = r.needs.map(evidence::Needs::as_str);
         let text = r.text.trim();
+        let thread_input = self.owner_input(rec, 0, now_ms()).await?.map(|(_, id)| id);
         let cataly = self.cataly_thread(rec).await;
         let relay = if cataly {
             HELD_FOR_CATALY
         } else {
             "not posted"
         };
-        let stored =
-            json!({ "files": [], "calls": [], "attach": uploads, "needs": needs }).to_string();
+        let stored = json!({
+            "files": [], "calls": [], "attach": uploads, "needs": needs, "thread_input": thread_input
+        }).to_string();
         // Keep the old report row readable after a rollback. Its kind is no longer a policy input.
         let kind = "progress".to_string();
         let write = LaneWrite::Report {
@@ -345,7 +347,12 @@ impl<R: Runtime> Lanes<R> {
             Posted::Rejected(why) => format!("failed: {why}"),
             Posted::Uncertain(why) => format!("uncertain: {why}"),
         };
-        let _ = self.env.store.lanes(set(relay)).await;
+        if let Err(why) = self.env.store.lanes(set(relay)).await {
+            log::warn(
+                "report post outcome not recorded",
+                &[("lane", &rec.key), ("error", &why)],
+            );
+        }
         if let Posted::Rejected(why) | Posted::Uncertain(why) = outcome {
             self.alert_home(
                 &rec.key,
@@ -357,52 +364,139 @@ impl<R: Runtime> Lanes<R> {
         }
     }
 
-    /// A turn of the lane ended without a report: its last words go to its thread once, masked as
-    /// the hub's other posts; in Cataly's thread, or when the lane has no thread, they go to
-    /// Cataly instead. A report recorded in the turn already spoke for it; one of a later turn
-    /// does not. Words that answer a category's message are its reply, which the relay posts
-    /// ([`Lanes::relay_answers`]): they go nowhere else.
-    pub(super) async fn turn_words(&self, key: &str, turn: super::life::Turn) {
-        let Ok((rec, _)) = self.load(key).await else {
-            return;
+    /// Which owner batch OMP had taken by this point. Check an outstanding delivery
+    /// against the transcript: an RPC steer acknowledgement alone means only queued. Keeping
+    /// the delivery ID with the report also distinguishes events in the same millisecond.
+    async fn owner_input(
+        &self,
+        rec: &Record,
+        after: i64,
+        until: i64,
+    ) -> Result<Option<(String, String)>, String> {
+        use crate::omp::transcript::{self, Found};
+
+        let (Some(_), Some(handle)) = (rec.discord_thread(), rec.handle.clone()) else {
+            return Ok(None);
         };
-        if !rec.open() {
-            return;
-        }
-        let (k, run) = (rec.key.clone(), rec.run_id.clone());
-        let (after, until) = (turn.after, turn.until);
-        // An unreadable ledger counts as a report: a post twice is worse than none.
-        let reported = self
+        let key = rec.key.clone();
+        let Some((room, id, confirmed)) = self
             .env
             .store
-            .read(move |r| r.reported_between(&k, &run, after, until))
+            .read(move |r| r.lane_owner_input(&key, &handle, after, until))
             .await
-            .unwrap_or(true);
-        if reported || self.relay_answers(&rec, after, turn.assistant).await {
-            return;
+            .map_err(|e| e.to_string())?
+        else {
+            return Ok(None);
+        };
+        if confirmed {
+            return Ok(Some((room, id)));
+        }
+        let file = rec
+            .session_file
+            .as_ref()
+            .ok_or("missing session file for owner input")?;
+        match transcript::search(file.into(), crate::host::inbox::marker(&id))
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            Found::Yes => Ok(Some((room, id))),
+            Found::Absent => Ok(None),
+            Found::Unknown(why) => Err(why),
+            Found::Missing => Err("missing transcript for owner input".into()),
+        }
+    }
+
+    /// Reports post off the tool path. Only wait when a matching report could still cover
+    /// this turn; an earlier update must not hold back a later question's reply.
+    async fn report_covers(
+        &self,
+        rec: &Record,
+        after: i64,
+        until: i64,
+        input: Option<String>,
+    ) -> Result<bool, String> {
+        let outcome = || {
+            let (key, run, input) = (rec.key.clone(), rec.run_id.clone(), input.clone());
+            self.env
+                .store
+                .read(move |r| r.turn_report(&key, &run, after, until, input.as_deref()))
+        };
+        let mut report = outcome().await.map_err(|e| e.to_string())?;
+        if report.as_deref() == Some("not posted") {
+            let pending = self
+                .posts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&rec.key)
+                .cloned();
+            if let Some(mut pending) = pending {
+                // The post has its own retry policy. Bound only our wait for evidence,
+                // never cancel the post or assume that a timeout means rejection.
+                if !matches!(
+                    tokio::time::timeout(super::TURN_WAIT, pending.wait_for(|done| *done)).await,
+                    Ok(Ok(_))
+                ) {
+                    log::warn("report completion not observed", &[("lane", &rec.key)]);
+                }
+                report = outcome().await.map_err(|e| e.to_string())?;
+            }
+        }
+        match report {
+            Some(state) if state == "not posted" || state.starts_with("uncertain:") => {
+                Err(format!("could not confirm the turn's report: {state}"))
+            }
+            other => Ok(other.is_some()),
+        }
+    }
+
+    /// A turn without a covering report posts its last words once, masked as the hub's other
+    /// posts. A read failure does not license a duplicate or a guess at the destination.
+    pub(super) async fn turn_words(&self, key: &str, handle: &str, turn: super::life::Turn) {
+        if let Err(why) = self.post_turn_words(key, handle, turn).await {
+            self.alert_home(key, "last words not posted", &why, true)
+                .await;
+        }
+    }
+
+    async fn post_turn_words(
+        &self,
+        key: &str,
+        handle: &str,
+        turn: super::life::Turn,
+    ) -> Result<(), String> {
+        let (rec, _) = self.load(key).await?;
+        if !rec.open() || rec.handle.as_deref() != Some(handle) {
+            return Ok(());
+        }
+        let (after, until) = (turn.after, turn.until);
+        // The relay owns category input even if the assistant event lacks the metadata
+        // needed to match a transcript entry. Keep the journal lookup for older hand-offs
+        // and a queued steer taken across a turn boundary.
+        let input = match self.owner_input(&rec, after, until).await? {
+            Some((room, id)) if rec.discord_thread() == Some(room.as_str()) => Some(id),
+            Some(_) => return Ok(()),
+            None if self.relay_answers(&rec, after, turn.assistant).await => return Ok(()),
+            None => None,
+        };
+        if self.report_covers(&rec, after, until, input).await? {
+            return Ok(());
         }
         // Without a thread the words reach nobody unless Cataly hears them; like a report that
         // needs nobody, they wait for its next wake.
-        let Some(thread) = rec
-            .thread
-            .as_deref()
-            .and_then(|t| t.strip_prefix("discord:"))
-        else {
+        let Some(thread) = rec.discord_thread() else {
             self.emit(lane_words(key, &turn.words, false).with("turn", "ended"));
-            return;
+            return Ok(());
         };
         if self.cataly_thread(&rec).await {
             self.emit(to_cataly(key, &turn.words).with("turn", "ended"));
-            return;
+            return Ok(());
         }
         let mut text = crate::sys::secrets::mask(&turn.words);
         self.thread_footer(key, &mut text);
         let seed = format!("lane-turn:{key}:{}:{until}", rec.run_id);
-        if let Posted::Rejected(why) | Posted::Uncertain(why) =
-            self.env.threads.post(thread, &text, &seed, &[]).await
-        {
-            self.alert_home(key, "last words not posted", &why, false)
-                .await;
+        match self.env.threads.post(thread, &text, &seed, &[]).await {
+            Posted::Confirmed => Ok(()),
+            Posted::Rejected(why) | Posted::Uncertain(why) => Err(why),
         }
     }
 

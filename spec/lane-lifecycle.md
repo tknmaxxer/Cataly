@@ -90,7 +90,7 @@ qualifies. This grants no authority to the work session.
 
 1. Only the lead session or the owner may open a lane. A lane session may not open, close or reopen other lanes.
 2. Inputs: key, title, brief (a file path or inline text), completion condition, and optionally messenger thread,
-   working directory (default: configured default directory), model (default: configured default model), origin
+   working directory (default: configured default directory), model (required unless `[work]` sets a default), origin
    message ID, a new git worktree to create (path, branch, base), runtime (headless default, or tern), supervision
    ceilings (wall minutes, tokens, cost; empty means the configured default, an explicit "off" disables one), and
    extra paths whose changes count as activity. Changed in 0.2.11: no ceilings or activity paths; a worker to run

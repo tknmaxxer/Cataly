@@ -601,11 +601,9 @@ fn telegram_reply_ignores_another_chats_cached_answer_room() {
     assert!(hub.stop().success());
 }
 
-/// DISC-OUT req. 28 holds per session across rooms: the forum answer's refused tail keeps the
-/// lead's later answer in the DM from being retried ahead of it. Two more tries of the tail mean
-/// at least one whole posting round passed after the DM answer was stored.
+/// A pending forum tail must not prevent a retry in the lead's private conversation.
 #[test]
-fn a_stuck_answer_holds_the_same_sessions_later_answer_in_another_room() {
+fn a_stuck_forum_answer_does_not_block_the_same_sessions_dm_retry() {
     let tg = FakeTelegram::start();
     let (mut hub, mut lead) = pending_forum_answer(&tg);
     tg.push(
@@ -628,15 +626,23 @@ fn a_stuck_answer_holds_the_same_sessions_later_answer_in_another_room() {
     tg.wait(WAIT, |f| {
         (sent(f, FORUM_TAIL) >= tail_tries + 2).then_some(())
     });
-    assert_eq!(sent(&tg, "later answer"), 1, "only the call's own try");
-    let answer: String = relay_db(&hub)
-        .query_row(
-            "SELECT answer FROM handoffs WHERE relay = 'telegram' AND room = '7' AND message = '102'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(answer, "posting");
+    let db = relay_db(&hub);
+    hub.until(WAIT, || {
+        db.query_row(
+            "SELECT 1 FROM handoffs WHERE relay = 'telegram' AND room = '7' AND message = '102' AND answer = 'posted'",
+            [], |_| Ok(()),
+        ).ok()
+    });
+    assert_eq!(
+        sent(&tg, "later answer"),
+        2,
+        "one failed try, one successful retry"
+    );
+    let pending: i64 = db.query_row(
+        "SELECT COUNT(*) FROM outbox_parts WHERE relay = 'telegram' AND room = '-100:5' AND source = '101' AND state = 'pending'",
+        [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(pending, 1, "the refused forum tail must stay recoverable");
     assert!(hub.stop().success());
 }
 

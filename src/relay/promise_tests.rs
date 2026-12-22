@@ -2,6 +2,9 @@ use super::parse::{candidates, cues, read, stops};
 use super::*;
 use crate::sys::fs::tests::Scratch;
 
+#[path = "promise/work_tests.rs"]
+mod work;
+
 const MIN: i64 = 60_000;
 const HOUR: i64 = 60 * MIN;
 
@@ -854,7 +857,7 @@ async fn end_records_a_barrier_even_before_any_watch_exists() {
 }
 
 #[tokio::test]
-async fn a_work_report_starts_the_grace_window_for_the_actual_thread() {
+async fn a_work_report_wakes_at_the_first_check_for_the_actual_thread() {
     let (store, jobs, dir, _stop) = held("promise-work-report");
     let db = rusqlite::Connection::open(dir.join("cataly.db")).unwrap();
     db.execute(
@@ -887,9 +890,7 @@ async fn a_work_report_starts_the_grace_window_for_the_actual_thread() {
         [report],
     )
     .unwrap();
-    check(&store, &jobs, report + GRACE_MS - 1).await.unwrap();
-    assert_eq!(due_events(&store).await.len(), 0);
-    check(&store, &jobs, report + GRACE_MS).await.unwrap();
+    check(&store, &jobs, report).await.unwrap();
     let events = due_events(&store).await;
     assert_eq!(events.len(), 1);
     assert!(events[0].text.contains("work.report"), "{}", events[0].text);

@@ -60,6 +60,64 @@ fn creates(fake: &FakeDiscord, thread: &str, needle: &str) -> usize {
 }
 
 #[test]
+fn each_promised_work_result_has_its_own_reply_even_after_another_question() {
+    let fake = FakeDiscord::start();
+    let mut hub = super::relay_hub(&fake, &[], "[work]\nmodel = \"fake/primary\"\n");
+    hub.tool_answers();
+    hub.start();
+    ready(&hub);
+    let work = hub.root.join("work");
+    let source = super::ask_tool_lead(&hub, &fake, now_id(), "start four checks");
+    let reference = format!("discord:{CH}/{source}");
+    let keys = ["scan-api", "scan-web", "scan-cli", "scan-worker"];
+    for key in keys {
+        open(
+            &hub,
+            &fake,
+            &work,
+            key,
+            &json!([{"kind": "owner", "text": "review"}]),
+        );
+    }
+    let (mut lead, _) = super::LeadBridge::connect(&hub);
+    let (said, error) = lead.tool(&json!({
+        "op": "answer", "message": reference,
+        "text": "Started scan-api, scan-web, scan-cli and scan-worker. I'll let you know when it finishes."
+    }));
+    assert!(!error, "{said}");
+    let watches = hub.until(WAIT, || {
+        let rows = super::promises(&hub);
+        (!rows.is_empty()).then_some(rows)
+    });
+    assert_eq!(
+        watches,
+        vec![("when".to_string(), source.clone()); keys.len()]
+    );
+    for key in keys {
+        submit(&hub, key, "ready for review");
+    }
+    let other = super::ask_tool_lead(&hub, &fake, now_id(), "an unrelated question");
+    let (said, error) = lead.tool(&json!({
+        "op": "answer", "message": format!("discord:{CH}/{other}"), "text": "Another answer."
+    }));
+    assert!(!error, "{said}");
+    let db = rusqlite::Connection::open(hub.state().join("cataly.db")).unwrap();
+    let ids = hub.until(WAIT, || {
+        let mut stmt = db.prepare("SELECT DISTINCT json_extract(fields, '$.id') FROM events WHERE kind = 'promise.due'").unwrap();
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+        (rows.len() == keys.len()).then_some(rows)
+    });
+    for id in ids.iter().chain(ids.first()) {
+        let (said, error) = lead.tool(&json!({
+            "op": "answer", "message": reference, "id": id, "text": "Check finished."
+        }));
+        assert!(!error, "{said}");
+    }
+    assert_eq!(creates(&fake, CH, "Check finished."), keys.len());
+    assert!(hub.stop().success());
+}
+
+#[test]
 fn command_proof_results_are_posted_in_the_threads_without_owner_actions() {
     let fake = FakeDiscord::start();
     let (mut hub, work) = lane_hub(&fake, &[], "fake/primary");

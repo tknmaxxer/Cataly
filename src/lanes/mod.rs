@@ -33,6 +33,7 @@ mod starts;
 mod startup;
 mod status;
 mod supervisor;
+mod thread_start;
 mod workspace;
 
 use std::collections::HashMap;
@@ -54,7 +55,7 @@ use crate::log;
 use crate::omp::Omp;
 use crate::params as p;
 use crate::relay::discord::Snowflake;
-use crate::store::lanes::{JournalRow, LaneDone, LaneRow, LaneWrite, Revision};
+use crate::store::lanes::{LaneDone, LaneRow, LaneWrite, Revision};
 use crate::store::lead::OwnerAdmission;
 use crate::store::{Store, StoreError};
 use crate::sys::latency::Latency;
@@ -275,6 +276,8 @@ pub(crate) struct Lanes<R: Runtime> {
     /// The messages running opens make threads from (`thread_from`), each with whether a kickoff
     /// comes: marked for the whole open, before anything is journaled ([`Self::made_thread`]).
     threading: Mutex<Vec<(String, String, bool)>>,
+    /// One first Discord thread creation per source message; independent of the lane's start.
+    thread_starts: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
     /// At most one proof task per lane; slow commands must not delay another lane's supervision.
     proving: Mutex<std::collections::HashSet<String>>,
     /// What the model barrier last found for a headless lane that keeps working (O11), by key.
@@ -329,6 +332,7 @@ impl<R: Runtime> Lanes<R> {
             desk_change: AsyncMutex::new(()),
             open_requests: Mutex::new(Vec::new()),
             threading: Mutex::default(),
+            thread_starts: Mutex::default(),
             proving: Mutex::default(),
             model_found: Mutex::default(),
             proof_queue: AsyncMutex::default(),
@@ -1950,146 +1954,6 @@ impl<R: Runtime> Lanes<R> {
         Ok(())
     }
 
-    fn thread_source(source: &str) -> Result<(&str, &str), String> {
-        source
-            .strip_prefix("discord:")
-            .and_then(|r| r.split_once('/'))
-            .filter(|(r, m)| record::origin_ok(&format!("discord:{r}/{m}")))
-            .ok_or_else(|| "thread_from must be discord:<room>/<message>".into())
-    }
-
-    /// The thread journal's entry for `source`.
-    async fn journal(&self, source: &str) -> Result<Option<JournalRow>, String> {
-        let src = source.to_string();
-        self.env
-            .store
-            .read(move |r| r.journal(&src))
-            .await
-            .map_err(|e| e.to_string())
-    }
-
-    /// A thread for the lane from the owner's message, journaled before the request (DISC-OUT
-    /// req. 53-57). Discord gives a message one thread: once another lane's thread from it is
-    /// confirmed, this lane's thread is a thread of its own beside the message, journaled under
-    /// `<source>#<key>` (req. 55).
-    async fn thread_for(&self, key: &str, title: &str, source: &str) -> Result<String, String> {
-        let (room, message) = Self::thread_source(source)?;
-        let fingerprint = crate::config::sha256_hex(format!("create:{room}:{title}").as_bytes());
-        let first = self.journal(source).await?;
-        let alone = first
-            .as_ref()
-            .is_some_and(|j| j.state == "confirmed" && j.thread.is_some() && j.lane != key);
-        let entry = if alone {
-            format!("{source}#{key}")
-        } else {
-            source.to_string()
-        };
-        let k = key.to_string();
-        if let Some(other) = self
-            .env
-            .store
-            .read(move |r| r.journal_of_lane(&k))
-            .await
-            .map_err(|e| e.to_string())?
-            && other != entry
-        {
-            return Err("this work session already has a thread creation".into());
-        }
-        let earlier = if alone {
-            self.journal(&entry).await?
-        } else {
-            first
-        };
-        if let Some(j) = earlier {
-            return match (j.state.as_str(), j.thread) {
-                ("confirmed", Some(t)) if j.operation == fingerprint && j.lane == key => Ok(format!("discord:{t}")),
-                ("created", Some(t)) if j.operation == fingerprint && j.lane == key => Err(Self::unlinked_thread(&t, "the source link was not confirmed")),
-                _ => Err("a thread creation for this message is pending or differs; nothing was recreated".into()),
-            };
-        }
-        let journal = |state: &str, thread: Option<String>| LaneWrite::Journal {
-            source: entry.clone(),
-            lane: key.to_string(),
-            parent: room.to_string(),
-            operation: fingerprint.clone(),
-            state: state.to_string(),
-            thread,
-        };
-        self.write_thread_journal(journal("pending", None)).await?;
-        let cut: String = title.chars().take(100).collect();
-        match self.env.threads.create(room, message, &cut, alone).await {
-            Ok(thread) => self.finish_thread(thread, journal).await,
-            Err((false, why)) => {
-                let _ = self
-                    .env
-                    .store
-                    .lanes(LaneWrite::JournalDrop {
-                        source: entry.clone(),
-                    })
-                    .await;
-                Err(format!("thread not created: {why}"))
-            }
-            Err((true, why)) => Err(format!("thread creation uncertain, left pending: {why}")),
-        }
-    }
-
-    /// Make the acknowledged ID durable before the membership or source link request.
-    async fn finish_thread(
-        &self,
-        NewThread {
-            id,
-            opener,
-            add_owner,
-        }: NewThread,
-        journal: impl Fn(&str, Option<String>) -> LaneWrite,
-    ) -> Result<String, String> {
-        let state = if opener.is_some() {
-            "created"
-        } else {
-            "confirmed"
-        };
-        self.write_thread_journal(journal(state, Some(id.clone())))
-            .await
-            .map_err(|e| format!("Discord created thread {id}; recording it failed: {e}"))?;
-        if let Some(add_owner) = add_owner {
-            add_owner.await;
-        }
-        if let Some(link) = opener {
-            let seed = format!("link:{id}");
-            let posted = match self.env.threads.post(&id, &link, &seed, &[]).await {
-                Posted::Confirmed => self
-                    .write_thread_journal(journal("confirmed", Some(id.clone())))
-                    .await
-                    .map_err(|e| format!("recording the confirmed source link failed: {e}")),
-                Posted::Rejected(why) => Err(format!("source link rejected: {why}")),
-                Posted::Uncertain(why) => Err(format!("source link uncertain: {why}")),
-            };
-            posted.map_err(|why| Self::unlinked_thread(&id, &why))?;
-        }
-        Ok(format!("discord:{id}"))
-    }
-
-    async fn write_thread_journal(&self, write: LaneWrite) -> Result<(), String> {
-        match self
-            .env
-            .store
-            .lanes(write)
-            .await
-            .map_err(|e| e.to_string())?
-        {
-            LaneDone::Refused(why) => Err(why),
-            _ => Ok(()),
-        }
-    }
-
-    fn unlinked_thread(id: &str, why: &str) -> String {
-        format!(
-            "Discord created thread {id}, but the work session was not opened: {why}. \
-             Check the thread and add the source link if missing, then open with \
-             thread=\"discord:{id}\" and the original message as origin, without thread_from or kickoff."
-        )
-    }
-
     /// The kickoff may have reached the agent: keep record and process, mark it for inspection.
     async fn unconfirmed(&self, rec: &mut Record, rev: Revision, why: &str) -> String {
         rec.state = State::Held;
@@ -2708,20 +2572,8 @@ impl<R: Runtime> Lanes<R> {
         &self,
         key: &str,
         request_id: &str,
-    ) -> Option<crate::host::inbox::Receipt> {
-        let (t, i) = (key.to_string(), request_id.to_string());
-        let found = self
-            .env
-            .store
-            .read(move |r| r.receipt(&t, &i))
-            .await
-            .ok()??;
-        let id = found.inbox_id?;
-        Some(
-            self.mailbox(key)
-                .receipt(Some(request_id.to_string()), id)
-                .await,
-        )
+    ) -> Result<Option<Receipt>, String> {
+        self.mailbox(key).lookup(request_id).await
     }
 
     /// The thread's status from lane state (DESIGN 12.2 C17). A closed lane leaves the thread
@@ -3661,6 +3513,32 @@ mod tests {
             "{second:?}"
         );
         assert_eq!(threads.made.lock().unwrap().len(), 1, "nothing made again");
+    }
+
+    #[tokio::test]
+    async fn a_sibling_opener_does_not_block_other_siblings() {
+        let (store, _writer, dir) = crate::store::tests::open_temp("parallel-siblings");
+        let threads = with_opener(
+            vec![
+                Ok("51".into()),
+                Ok("52".into()),
+                Err((false, "no permission".into())),
+            ],
+            None,
+        );
+        let lanes = making(&store, &dir, &threads);
+        lanes.thread_for("first", "First", SOURCE).await.unwrap();
+        let mut second = std::pin::pin!(lanes.thread_for("second", "Second", SOURCE));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                result = &mut second => panic!("opener has no answer: {result:?}"),
+                _ = threads.posting.notified() => {}
+            }
+            let third = lanes.thread_for("third", "Third", SOURCE).await;
+            assert_eq!(third, Err("thread not created: no permission".into()));
+        })
+        .await
+        .expect("another sibling can reach Discord while the opener waits");
     }
 
     #[tokio::test]

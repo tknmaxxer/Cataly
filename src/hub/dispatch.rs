@@ -17,6 +17,8 @@ use crate::proto::{
 };
 use crate::sys::ErrorClass;
 
+pub(crate) mod waits;
+
 /// Who is calling (DESIGN 8, 9.1). A control connection is the owner unless its process is, or
 /// descends from, the OMP process of a session the hub runs: then it has that session's role.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -490,6 +492,15 @@ async fn status(hub: &Hub, p: StatusParams, caller: &Authority) -> Result<Value,
                 .map_err(refused)?;
             if let Some(rows) = rows.as_array_mut() {
                 for row in rows {
+                    if let Some(origin) =
+                        row["key"].as_str().and_then(|key| hub.lanes.snapshot(key))
+                        && origin.session_id.as_deref() == row["session_id"].as_str()
+                        && let Some(clock) =
+                            waits::At(crate::sys::now_ms()).execution(&hub.links, &origin)
+                        && let Some(waits) = row["waits"].as_array_mut()
+                    {
+                        waits.push(ok(&clock)?);
+                    }
                     if let Some(reason) = work_recovery(hub, row) {
                         row["model_recovery"] = Value::String(reason);
                     }
@@ -497,9 +508,9 @@ async fn status(hub: &Hub, p: StatusParams, caller: &Authority) -> Result<Value,
             }
             Ok(rows)
         }
-        StatusArea::Discord => relay_status(hub, "discord", &hub.discord).await,
-        StatusArea::Telegram => relay_status(hub, "telegram", &hub.telegram).await,
-        StatusArea::Slack => relay_status(hub, "slack", &hub.slack).await,
+        StatusArea::Discord => relay_status(hub, ("discord", &hub.discord), caller).await,
+        StatusArea::Telegram => relay_status(hub, ("telegram", &hub.telegram), caller).await,
+        StatusArea::Slack => relay_status(hub, ("slack", &hub.slack), caller).await,
         StatusArea::Voice => voice_method(hub, method::VOICE_STATUS, Value::Null).await,
         StatusArea::Workers => ok(&WorkerList {
             workers: hub.workers.list(),
@@ -691,7 +702,10 @@ fn refused(message: String) -> Failure {
 }
 
 async fn lead_status(hub: &Hub, caller: &Authority) -> Result<Value, Failure> {
-    let mut view = hub.lead.view().await;
+    let (mut view, relays) = tokio::join!(hub.lead.view(), hub.store.read(|r| r.relay_waits(None)));
+    let at = waits::At(crate::sys::now_ms());
+    let mut waits = at.lead(&view, &hub.links);
+    waits.extend(at.relays(relays?, false));
     if *caller != Authority::Owner
         && let Some(session) = &mut view.session
         && session
@@ -708,6 +722,7 @@ async fn lead_status(hub: &Hub, caller: &Authority) -> Result<Value, Failure> {
         .map_or_default(|s| hub.links.view(&s.handle));
     if let Value::Object(map) = &mut value {
         map.insert("bridge".into(), ok(&bridge)?);
+        map.insert("waits".into(), ok(&waits)?);
         let reports = view
             .session
             .as_ref()
@@ -866,11 +881,11 @@ async fn relay_method(hub: &Hub, name: &str, raw: Value) -> Result<Value, Failur
 
 async fn relay_status(
     hub: &Hub,
-    relay: &'static str,
-    shared: &crate::relay::intake::Shared,
+    (relay, shared): (&'static str, &crate::relay::intake::Shared),
+    caller: &Authority,
 ) -> Result<Value, Failure> {
     let since = crate::sys::now_ms() - crate::store::relay::OWED_WINDOW_MS;
-    let (counts, positions, owed, held) = hub
+    let (counts, positions, owed, held, outstanding) = hub
         .store
         .read(move |s| {
             let positions = s.positions(relay)?;
@@ -885,10 +900,12 @@ async fn relay_status(
                 }
             }
             Ok((
-                s.relay_counts(relay, since)?,
+                // Count every obligation. Only the recent body list has a time cutoff.
+                s.relay_counts(relay, i64::MIN)?,
                 positions,
                 s.owed(relay, since)?,
                 held,
+                s.relay_waits(Some(relay))?,
             ))
         })
         .await
@@ -904,6 +921,10 @@ async fn relay_status(
         .into_iter()
         .filter(|o| o.settled_ms.is_none())
         .collect();
+    let waits = waits::At(crate::sys::now_ms()).relays(outstanding, *caller == Authority::Owner);
+    let replies_pending = waits
+        .iter()
+        .any(|w| matches!(w.phase.as_str(), "reply" | "dispatch"));
     let mut health = shared.health();
     let mut healthy = health.state == "connected" && health.caught_up && counts.queued == 0;
     if relay == "discord"
@@ -919,6 +940,8 @@ async fn relay_status(
     ok(&serde_json::json!({
         "health": health,
         "healthy": healthy,
+        "replies_pending": replies_pending,
+        "waits": waits,
         "counts": counts,
         "held": held,
         "rooms": rooms,

@@ -787,6 +787,9 @@ fn print_status(s: &Status, language: config::Language) {
             "Cataly   no chat model configured: messages wait; set one with cataly setup --model provider/id",
         );
     }
+    for wait in &s.waits {
+        out::line(&lead::wait_line(wait));
+    }
     for report in &s.tools {
         lead::print_tools(report);
     }
@@ -839,6 +842,9 @@ fn print_lanes(rows: &[Value]) {
             field("goal"),
             field("approvals"),
         ));
+        for line in lead::wait_lines(row) {
+            out::line(&format!("  {line}"));
+        }
         for detail in ["status", "delivery_doubt"] {
             if let Some(text) = row[detail].as_str() {
                 out::line(&format!("  {text}"));

@@ -355,10 +355,11 @@ lead's OMP session. The new model: **one Rust daemon, one job table, one typed e
      파일`). A sentence that ends the updates (`이번이 마지막 보고`, `보고는 이제 그만할게요`, `this is the
      final update`, `no more hourly updates`) promises nothing and ends the repeat watched in its room.
      Reading leans to finding a promise: a missed one costs more than a wrong one.
-75h. The hub stores the times an answer names (at most four), one work condition per request and destination,
-     and one repeat per destination; a newer repeat replaces the old one. Only a confirmed answer from a
-     different turn in the promising answer's actual room counts. A reply in another room to the same
-     request does not count.
+75h. The hub stores the times an answer names (at most four), a work condition per owner request,
+     destination and work session, and one repeat per destination. A newer repeat replaces the old one.
+     Only a fully confirmed answer from a different turn in the promising answer's actual room counts.
+     For a time or work condition it must answer the same owner message. A progress post or an answer
+     bound to a different promise occurrence does not discharge a one-off promise.
      A follow-up posted for a `promise.due` occurrence stays in that exact room, even if the room
      refuses the post. Keep the undelivered text for a retry with the same occurrence; never move
      it to the request's room, whose audience may be different.
@@ -366,13 +367,17 @@ lead's OMP session. The new model: **one Rust daemon, one job table, one typed e
      - A repeat: each period from the last follow-up; checked 10 minutes after each. It ends after 24 hours,
        when its work session closes, when the room's updates are ended (75g), on `promise.end`, or after two
        periods in a row with nothing posted (the second event says so).
-     - The end of work: the open work session the answer names by key (as a whole word), else the one whose
-       thread is the room or that was opened from the owner message. Check 10 minutes after the session
-       reports, is submitted or ends. A follow-up must reach the promised room after that trigger. With no
-       such session after an hour and nothing posted, the lead is told once; the watch goes on for 24 hours.
+     - The end of work: watch each session the answer names by key (as a whole word). If it names none,
+       watch the sessions opened from that owner message, otherwise the session linked to the room.
+       Count sessions that closed between posting and inspection. At the first check after each session
+       reports, is submitted or ends, look for a follow-up naming its key at or after that trigger.
+       A plain answer naming several sessions is ambiguous; use each due event's ID to reply separately.
+       With no linked session after an hour and no follow-up to this request, the lead is told once;
+       the watch goes on for 24 hours. Reports alone never create a promise.
 75i. A promise that comes due with no follow-up becomes an urgent `promise.due` event for the lead naming the
      owner message, when the promise was made, its sentence and what passed; it wakes a sleeping lead. A time or
-     an end of work is then removed; a repeat goes on (75h), in the same transaction as the event. The promises
+     an end of work is then removed; a repeat goes on (75h), in the same transaction as the event. Each
+     session has a distinct occurrence ID, so retrying one answer cannot consume another. The promises
      are checked every five seconds; a write made from a check, with its event, is refused if the record changed
      since it was read, and a damaged record is dropped.
      The lead's tool `promise.end` (an owner message) ends the watch of what its answers to that message

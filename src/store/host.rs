@@ -827,7 +827,126 @@ pub(super) const NEWEST_DELIVERY: &str = "SELECT id FROM deliveries \
     WHERE target = ?1 AND state IN ('sent', 'delivered', 'in_doubt') \
     ORDER BY sent_ms DESC, rowid DESC LIMIT 1";
 
+/// A status read never needs inbox bodies or a transcript scan. The oldest outstanding
+/// write identifies the process whose busy turn may be holding confirmation.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct InboxStatus {
+    pub(crate) waiting: usize,
+    pub(crate) notes: usize,
+    pub(crate) owners: usize,
+    pub(crate) pending_ms: Option<i64>,
+    pub(crate) sent: usize,
+    pub(crate) sent_ms: Option<i64>,
+    pub(crate) sent_handle: Option<String>,
+    pub(crate) sent_session: Option<String>,
+    pub(crate) in_doubt: usize,
+    pub(crate) doubt_ms: Option<i64>,
+}
+
+/// A bounded group of outstanding relay work. Only owner relay status needs the oldest route.
+pub(crate) struct RelayWait {
+    pub(crate) relay: String,
+    pub(crate) phase: String,
+    pub(crate) reason: String,
+    pub(crate) since_ms: i64,
+    pub(crate) count: usize,
+    pub(crate) room: String,
+    pub(crate) message: Option<String>,
+}
+
 impl Reads {
+    /// One row per kind, including managed workflows. With one MIN, SQLite takes the
+    /// handle and session from a row at that minimum. A resend starts a new write clock.
+    pub(crate) fn inbox_status(&self, target: &str) -> rusqlite::Result<InboxStatus> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT CASE WHEN i.state <> 'pending' THEN i.state WHEN i.owner THEN 'owner' \
+             WHEN i.urgent THEN 'urgent' ELSE 'note' END AS bucket, COUNT(*), \
+             MIN(CASE i.state WHEN 'sent' THEN COALESCE(d.sent_ms, i.updated_ms) \
+                 WHEN 'in_doubt' THEN i.updated_ms ELSE i.created_ms END), d.handle, d.session_id \
+             FROM inbox i LEFT JOIN deliveries d ON d.id = i.delivery_id \
+             WHERE i.target IN (?1, ?2) AND i.state IN ('pending', 'sent', 'in_doubt') GROUP BY bucket",
+        )?;
+        let mut rows = stmt.query(params![target, workflow_target(target)])?;
+        let mut status = InboxStatus::default();
+        while let Some(row) = rows.next()? {
+            let count = usize::try_from(row.get::<_, i64>(1)?).unwrap_or(usize::MAX);
+            match row.get::<_, String>(0)?.as_str() {
+                "urgent" => status.waiting += count,
+                "owner" => {
+                    status.waiting += count;
+                    status.owners = count;
+                    status.pending_ms = row.get(2)?;
+                }
+                "sent" => {
+                    status.sent = count;
+                    status.sent_ms = row.get(2)?;
+                    status.sent_handle = row.get(3)?;
+                    status.sent_session = row.get(4)?;
+                }
+                "in_doubt" => {
+                    status.in_doubt = count;
+                    status.doubt_ms = row.get(2)?;
+                }
+                "note" => status.notes = count,
+                _ => return Err(rusqlite::Error::InvalidQuery),
+            }
+        }
+        Ok(status)
+    }
+
+    /// The start of the current stretch of holds, not the opening of the lane or the
+    /// time of a later history note that kept it held.
+    pub(crate) fn held_since(&self, key: &str) -> rusqlite::Result<Option<i64>> {
+        self.0
+            .prepare_cached(
+                "SELECT at_ms FROM lane_history WHERE key = ?1 AND state = 'held' AND seq > \
+             COALESCE((SELECT MAX(seq) FROM lane_history WHERE key = ?1 AND state <> 'held'), 0) \
+             ORDER BY seq LIMIT 1",
+            )?
+            .query_row([key], |row| row.get(0))
+            .optional()
+    }
+
+    /// Distinct clocks: intake and reply count requests, dispatch counts parts. Outstanding
+    /// obligations survive both the recent history window and abandonment of automatic answers.
+    /// Group before returning, with one representative route at each minimum, never message text.
+    pub(crate) fn relay_waits(&self, relay: Option<&str>) -> rusqlite::Result<Vec<RelayWait>> {
+        let mut stmt = self.0.prepare_cached(
+            "WITH waits(relay, phase, reason, since_ms, room, message) AS ( \
+                SELECT relay, 'intake', 'queued', created_ms, room, message FROM arrival_queue \
+                 WHERE (?1 IS NULL OR relay = ?1) \
+                UNION ALL SELECT relay, 'intake', 'held', updated_ms, room, NULL FROM positions \
+                 WHERE held IS NOT NULL AND (?1 IS NULL OR relay = ?1) \
+                UNION ALL SELECT o.relay, 'reply', CASE \
+                    WHEN h.answer IS NULL THEN 'handoff_missing' \
+                    WHEN h.answer IN ('abandoned', 'dropped', 'posting') THEN h.answer \
+                    WHEN h.state IN ('failed', 'in_doubt') THEN h.state ELSE 'unanswered' END, \
+                    o.admitted_ms, o.room, o.message FROM owed_replies o \
+                 LEFT JOIN handoffs h USING (relay, room, message) \
+                 WHERE o.settled_ms IS NULL AND (?1 IS NULL OR o.relay = ?1) \
+                UNION ALL SELECT relay, 'dispatch', CASE \
+                    WHEN retry_done THEN 'retry_unconfirmed' WHEN uncertain THEN 'post_unconfirmed' \
+                    ELSE 'post_or_retry_pending' END, created_ms, room, \
+                    CASE WHEN instr(source, '~') > 0 THEN substr(source, 1, instr(source, '~') - 1) \
+                         ELSE source END FROM outbox_parts \
+                 WHERE state = 'pending' AND (?1 IS NULL OR relay = ?1)) \
+             SELECT relay, phase, reason, MIN(since_ms), COUNT(*), room, message FROM waits \
+             GROUP BY relay, phase, reason ORDER BY 4",
+        )?;
+        stmt.query_map([relay], |row| {
+            Ok(RelayWait {
+                relay: row.get(0)?,
+                phase: row.get(1)?,
+                reason: row.get(2)?,
+                since_ms: row.get(3)?,
+                count: usize::try_from(row.get::<_, i64>(4)?).unwrap_or(usize::MAX),
+                room: row.get(5)?,
+                message: row.get(6)?,
+            })
+        })?
+        .collect()
+    }
+
     /// Records left starting or live (recovery, HOST req. 85).
     pub(crate) fn open_sessions(&self) -> rusqlite::Result<Vec<SessionRow>> {
         let mut stmt = self.0.prepare(&format!(

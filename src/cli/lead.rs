@@ -47,6 +47,53 @@ pub(super) fn progress_text(progress: &Value) -> Option<String> {
     }
 }
 
+/// The human view uses the hub's elapsed time, not the CLI's clock or session age.
+pub(super) fn wait_line(wait: &crate::proto::Wait) -> String {
+    let elapsed = match wait.elapsed_ms {
+        Some(ms) if ms < 1000 => format!("{ms} ms"),
+        Some(ms) if ms < 60_000 => format!("{} s", ms / 1000),
+        Some(ms) => super::duration_text(ms / 1000),
+        None => "start unknown".into(),
+    };
+    let count = if wait.count > 1 {
+        format!("{}; oldest ", wait.count)
+    } else {
+        String::new()
+    };
+    let reason = match wait.reason.as_str() {
+        "busy_no_timeout" => "sent; no timeout while the turn is busy".into(),
+        "awaiting_transcript" => "sent; awaiting transcript".into(),
+        "dialog" => "waiting for a dialog answer".into(),
+        "model_turn" => "model turn in progress".into(),
+        "tool_running" => "running tools".into(),
+        "abandoned" => "abandoned without confirmation; check the conversation".into(),
+        "handoff_missing" => "handoff missing; check the conversation".into(),
+        other => other.replace('_', " "),
+    };
+    let source = wait
+        .reference
+        .as_ref()
+        .or(wait.relay.as_ref())
+        .map_or_else(String::new, |name| format!(" {name}"));
+    clean_line(&format!(
+        "wait     {}{source}: {reason} ({count}{elapsed})",
+        wait.phase
+    ))
+}
+
+pub(super) fn wait_lines(v: &Value) -> impl Iterator<Item = String> {
+    v.get("waits")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|value| {
+            crate::proto::Wait::deserialize(value).map_or_else(
+                |error| format!("wait     unreadable: {}", clean_line(&error.to_string())),
+                |wait| wait_line(&wait),
+            )
+        })
+}
+
 pub(super) fn print_view(v: &Value) {
     for line in view_lines(v) {
         out::line(&line);
@@ -151,6 +198,7 @@ fn view_lines(v: &Value) -> Vec<String> {
         text(v, "sent"),
         text(v, "in_doubt")
     ));
+    lines.extend(wait_lines(v));
     startup_lines(v, &mut lines);
     lines
 }
@@ -230,12 +278,17 @@ fn relay_lines(relay: &str, v: &Value) -> Vec<String> {
         .and_then(Value::as_str)
         .map_or_else(String::new, |r| format!(" ({})", clean_line(r)));
     lines.push(format!(
-        "{relay:<8} {}{reason}, {}",
+        "{relay:<8} {}{reason}, intake {}{}",
         text(h, "state"),
         if v.get("healthy") == Some(&Value::Bool(true)) {
             "healthy"
         } else {
             "not healthy"
+        },
+        if v["replies_pending"] == true {
+            "; replies pending"
+        } else {
+            ""
         }
     ));
     lines.push(format!(
@@ -265,6 +318,7 @@ fn relay_lines(relay: &str, v: &Value) -> Vec<String> {
         text(c, "answers_waiting"),
         text(c, "owed_open")
     ));
+    lines.extend(wait_lines(v));
     for held in v
         .get("held")
         .and_then(Value::as_array)

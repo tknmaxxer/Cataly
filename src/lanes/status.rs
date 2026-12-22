@@ -4,8 +4,16 @@ use serde_json::{Value, json};
 
 use super::record::Record;
 use super::{Lanes, State, ThreadStatus, evidence, revision_text};
-use crate::host::{Control, Runtime};
+use crate::host::{Control, Runtime, Snapshot};
+use crate::hub::dispatch::waits::At;
 use crate::jobs::ops::render::work;
+use crate::proto::Wait;
+
+struct Details {
+    report: Result<Option<Value>, String>,
+    delivery: Option<String>,
+    waits: Vec<Wait>,
+}
 
 impl<R: Runtime> Lanes<R> {
     /// Asks the live session for its current OMP roster.
@@ -60,8 +68,7 @@ impl<R: Runtime> Lanes<R> {
                     })
                 })
                 .collect();
-            let (report, report_error) = self.latest_report(&rec).await;
-            let delivery = self.delivery_doubt(&rec).await;
+            let details = self.details(&rec, snap.as_deref()).await;
             let (next, queue_error) = self.next_step(&rec).await;
             let mut entry = json!({
                 "key": rec.key,
@@ -97,14 +104,15 @@ impl<R: Runtime> Lanes<R> {
                 "progress": snap.as_ref().and_then(|s| s.progress.as_ref()),
                 "approvals": approvals,
                 "dialogs": dialogs,
-                "last_report": report,
-                "delivery_doubt": delivery,
+                "last_report": details.report.as_ref().ok(),
+                "delivery_doubt": details.delivery,
+                "waits": details.waits,
             });
             mark_empty(&mut entry, &rec, queue_error);
             if offer_workflows {
                 mark_workflows(&mut entry, &rec, session.as_deref()).await;
             }
-            if let (Some(error), Some(object)) = (report_error, entry.as_object_mut()) {
+            if let (Err(error), Some(object)) = (details.report, entry.as_object_mut()) {
                 object.insert("report_error".into(), json!(error));
             }
             out.push(entry);
@@ -112,25 +120,58 @@ impl<R: Runtime> Lanes<R> {
         Ok(Value::Array(out))
     }
 
-    /// The latest report of this run, or the reason it could not be read.
-    async fn latest_report(&self, rec: &Record) -> (Option<Value>, Option<String>) {
-        let (k, run) = (rec.key.clone(), rec.run_id.clone());
-        match self
+    /// One read pool visit for the report and the clocks of this lane. A failed read
+    /// must not make an empty inbox look confirmed or hide a live turn.
+    async fn details(&self, rec: &Record, snap: Option<&Snapshot>) -> Details {
+        let (k, run, held) = (
+            rec.key.clone(),
+            rec.run_id.clone(),
+            rec.state == State::Held,
+        );
+        let result = self
             .env
             .store
-            .read(move |r| r.reports(&k, Some(&run), 1))
-            .await
+            .read(move |r| {
+                let since = if held { r.held_since(&k)? } else { None };
+                Ok((r.inbox_status(&k)?, since, r.reports(&k, Some(&run), 1)))
+            })
+            .await;
+        let delivery = super::preservation::delivery_note(
+            rec,
+            result
+                .as_ref()
+                .map(|(inbox, _, _)| i64::try_from(inbox.in_doubt).unwrap_or(i64::MAX)),
+        );
+        let (inbox, since, reports) = match result {
+            Ok((inbox, since, reports)) => (Some(inbox), since, reports.map_err(|e| e.to_string())),
+            Err(e) => (None, None, Err(e.to_string())),
+        };
+        let at = At(crate::sys::now_ms());
+        let mut waits = at.session(snap, inbox.as_ref());
+        if held {
+            waits.push(at.wait("blocked", "work_held", since));
+        } else if rec.lost.is_some() && rec.open() {
+            waits.push(at.wait("blocked", "session_lost", None));
+        }
+        if let Some(idle) = rec
+            .watch
+            .goal_idle
+            .filter(|_| rec.open() && snap.is_some_and(Snapshot::settled_idle))
         {
-            Ok(reports) => (
-                reports.into_iter().next().map(|r| {
-                    json!({
-                        "at_ms": r.at_ms,
-                        "text": evidence::cut(&evidence::display(&r.text), 120),
-                    })
-                }),
-                None,
-            ),
-            Err(error) => (None, Some(error.to_string())),
+            waits.push(at.wait("goal", "idle", Some(idle.since)));
+        }
+        let report = reports.map(|reports| {
+            reports.into_iter().next().map(|r| {
+                json!({
+                    "at_ms": r.at_ms,
+                    "text": evidence::cut(&evidence::display(&r.text), 120),
+                })
+            })
+        });
+        Details {
+            report,
+            delivery,
+            waits,
         }
     }
 

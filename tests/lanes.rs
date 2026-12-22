@@ -16,6 +16,9 @@ mod support;
 #[path = "lanes/recovery.rs"]
 mod recovery;
 
+#[path = "lanes/direct_reply.rs"]
+mod direct_reply;
+
 #[path = "lanes/tern_recovery.rs"]
 mod tern_recovery;
 
