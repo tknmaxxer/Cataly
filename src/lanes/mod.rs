@@ -3532,7 +3532,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), async {
             tokio::select! {
                 result = &mut second => panic!("opener has no answer: {result:?}"),
-                _ = threads.posting.notified() => {}
+                () = threads.posting.notified() => {}
             }
             let third = lanes.thread_for("third", "Third", SOURCE).await;
             assert_eq!(third, Err("thread not created: no permission".into()));

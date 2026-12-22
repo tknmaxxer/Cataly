@@ -2,15 +2,6 @@
 
 ## Unreleased
 
-- A work session's progress report no longer hides its answer to a later question. Direct
-  questions and category requests get separate turns. A failed post still holds later retries
-  in that conversation, but not in other rooms. Several work sessions can start from the same
-  Discord message. If Cataly promises to report on several sessions, each result can wake it
-  at the next check instead of waiting ten minutes.
-- Status shows where replies are waiting, including unconfirmed input, active tools and
-  posts awaiting delivery. Discord retries failed lookups of new threads without blocking
-  other channels. Before rolling back, let pending lookups and multi-session follow-ups
-  finish: older versions do not recover these lookups or distinguish all follow-ups.
 - Ask Cataly to review its standing guidance, once or every week. It proposes what to remove, merge
   or move in `[cataly] instructions` and the new `[cataly] guidance_files`. Send `show guidance here`
   to see the exact edits. Reply with the approval line shown for each file, keeping only the item
@@ -26,6 +17,16 @@
   a nullable column and retires pending owner messages if a fresh launch is
   rolled back. Rolling back to 0.2.32 needs no database restore. That version
   ignores the column and leaves it empty for new messages.
+
+- A work session's progress report no longer hides its answer to a later question. Direct
+  questions and category requests get separate turns. A failed post still holds later retries
+  in that conversation, but not in other rooms. Several work sessions can start from the same
+  Discord message. If Cataly promises to report on several sessions, each result can wake it
+  at the next check instead of waiting ten minutes.
+- Status shows where replies are waiting, including unconfirmed input, active tools and
+  posts awaiting delivery. Discord retries failed lookups of new threads without blocking
+  other channels. Before rolling back, let pending lookups and multi-session follow-ups
+  finish: older versions do not recover these lookups or distinguish all follow-ups.
 
 ## 0.2.32 (2026-12-21)
 

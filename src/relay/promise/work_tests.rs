@@ -234,7 +234,7 @@ async fn an_unnamed_work_promise_tracks_lanes_from_this_request_only() {
     let at = now_ms();
     report(&db, "other", at);
     check(&store, &jobs, at).await.unwrap();
-    assert!(due_events(&store).await.is_empty());
+    assert_eq!(due_events(&store).await.len(), 0);
     for key in ["lint", "unit"] {
         report(&db, key, at);
     }
