@@ -455,6 +455,15 @@ impl<R: Runtime> Lanes<R> {
         if rec.intent.is_some() {
             return self.finish_close(rec, rev).await;
         }
+        // Once exit proof arrives, worker recovery can finish the same close or stop
+        // before this retry gets the turn. Reopen clears the outcome and receipt.
+        if rec.state == State::Closed
+            && rec.empty_workspace.is_some()
+            && owner.is_none()
+            && let Some(outcome) = rec.outcome.as_deref()
+        {
+            return Ok(super::preservation::close_answer(outcome, &rec.receipt));
+        }
         if !matches!(
             rec.state,
             State::Running | State::Rejected | State::Claimed | State::Held

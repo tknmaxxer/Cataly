@@ -329,6 +329,9 @@ qualifies. This grants no authority to the work session.
     of kept ignored files or caches is a separate, explicit owner action, never part of a close or of a recovery.
 62. Crash during close: on restart, a lane with a recorded close intent resumes the close from the step it reached,
     using the recorded intent; it never starts over or re-runs checks with a different result.
+    For an empty worker workspace, recovery can finish a close or stop when exit proof arrives.
+    Until reopen, a close retry without an owner override returns the stored outcome and receipt
+    summary without repeating cleanup or announcing another end.
 
 ### Reopen (LANE-25)
 
