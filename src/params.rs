@@ -613,6 +613,11 @@ mod tests {
                     i += 1;
                 }
                 i = (i + 2).min(c.len());
+            } else if c[i] == 'r'
+                && let Some(end) = raw_string_end(&c, i)
+            {
+                out.push_str("\"\"");
+                i = end;
             } else if c[i] == '"' {
                 out.push('"');
                 i += 1;
@@ -634,6 +639,21 @@ mod tests {
             }
         }
         out
+    }
+
+    /// Backslashes in raw strings are literal, even just before the closing quote.
+    fn raw_string_end(c: &[char], start: usize) -> Option<usize> {
+        let mut quote = start + 1;
+        while c.get(quote) == Some(&'#') {
+            quote += 1;
+        }
+        if c.get(quote) != Some(&'"') {
+            return None;
+        }
+        let hashes = &c[start + 1..quote];
+        (quote + 1..c.len())
+            .find(|&i| c[i] == '"' && c[i + 1..].starts_with(hashes))
+            .map(|i| i + 1 + hashes.len())
     }
 
     fn is_char_literal(c: &[char], i: usize) -> bool {
