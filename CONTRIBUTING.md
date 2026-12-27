@@ -239,8 +239,9 @@ is.
 ## Hosted-tool safety
 
 Cataly's hosted-tool policy table controls availability and denial together. In chat and work
-sessions, `eval = "on"` (the default) offers `eval` with the owner's OMP approvals; `"ask"`
-requires approval for each call and `"deny"` hides the tool and its helper guidance. Look-only work
+sessions, `eval = "omp"` (the default) inherits kernel availability and approvals from OMP.
+`"on"` enables both kernels with the owner's OMP approvals, `"ask"` requires approval for
+each call and `"deny"` hides the tool and its helper guidance. Look-only work
 sessions always deny it. Debug and LSP remain offered when enabled by the owner, with the owner's
 approvals intact. Owner-installed MCP servers and extensions are trusted
 code, not sandboxed plugins; the startup report identifies their live non-stock tools.

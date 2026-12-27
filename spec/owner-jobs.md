@@ -258,7 +258,7 @@ messages; `[discord] others`, `others_alert` and `others_drop` are accepted, war
 - GitHub: followed PRs (WS-25 state) and seen notification identities with their time.
 - Quota: band per limit, hold on or off with its causing limits and their reset times, owner lifts.
 - Model watch: per session the observed model already reported, next recovery time and backoff step.
-- Spend guard: recent declines per session (for the three-in-ten-minutes rule).
+- Saved resets: per-message account claims, including uncertain attempts, and scheduled orders (OJ-13).
 - Backup: last reported hit set and last push failure reason.
 - New items: seen identities. Digest: time and room of the owner's latest message. Unanswered: open entries.
 

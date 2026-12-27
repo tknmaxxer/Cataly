@@ -105,7 +105,7 @@ an unrestricted command-string parameter. Network includes indirect subprocess/p
 The hide column gives the corresponding setting in **both 19.1.1 and 19.2.1**, unless explicitly stated otherwise.
 `CLI omit` means exclude from an explicit `--tools=…` list; there is no general `tools.disabled` setting.
 
-| Tool | Class / reason | Execution or network outside shell veto | Hide control |
+| Tool | Class / reason | Execution or network capability | Hide control |
 | --- | --- | --- | --- |
 | `read` | O: inspection | URL/MCP network; SSH runs remote fixed file commands; format converters run helpers | CLI omit; `fetch.enabled: false` only disables URL fetching |
 | `write` | O: author files | SSH writes; internal URLs can message/wake agents or control jobs; can plant scripts/config | CLI omit |
@@ -119,7 +119,7 @@ The hide column gives the corresponding setting in **both 19.1.1 and 19.2.1**, u
 | `debug` | O: owner-enabled debugging, not containment | Arbitrary adapter/debuggee launch, evaluate, memory mutation, remote attach | `debug.enabled: false` |
 | `lsp` | O: essential code intelligence, trusted executable config | Configured servers; `cargo check`, `npx tsc`, `go build`, `pyright`; executeCommand | `lsp.enabled: false` / `--no-lsp` (also disables edit/write hooks) |
 | `find` | O: optional semantic search | Judge/provider requests; not arbitrary shell source | `find.enabled: off` (enum `auto`, `on`, `off`; boolean `false` is rejected by stock 19.2.1) |
-| `task` | O: delegation | Child tools, model calls, isolation helpers; the reset guard also applies to child bash calls | `task.maxRecursionDepth: 0`, or CLI omit |
+| `task` | O: delegation | Child tools, model calls, isolation helpers; OMP handles child shell approvals | `task.maxRecursionDepth: 0`, or CLI omit |
 | `wait` | O: coordination | Waits for existing work; does not introduce arbitrary execution | CLI omit; gate also depends on async, IRC and launch availability |
 | `todo` | O: coordination | Session metadata only | `todo.enabled: false` |
 | `ask` | O: owner questions | UI/host dispatch, not arbitrary code | `ask.enabled: false` |

@@ -423,7 +423,6 @@ qualifies. This grants no authority to the work session.
   its last start attempt.
 - Worker-offline queued launches with state, expiry and last notice sent; old predecessor entries stay cancellable.
 - Request-ID dedupe entries (digest and outcome).
-- Retired shell snapshots, grants and last-block fields stay written for 0.2.8 rollback, but are no longer enforced.
 - The last pressure-notice state, so a restart does not repeat a notice.
 - Heavy-slot holders need not survive: a restart frees all slots.
 
@@ -462,7 +461,7 @@ qualifies. This grants no authority to the work session.
    reopens them?
 2. Must tern lanes support the full lifecycle (hold, park, reopen, safe close), or only open, observe and close,
    with headless the only fully managed runtime?
-3. Keep per-lane shell command rules, or rely on OMP's own approval gate and OS accounts?
+3. Resolved (A9): OMP owns shell approvals; per-lane command rules were removed.
 4. Keep queued launches after predecessors? Is it used?
 5. Add per-lane memory limits through systemd scopes on Linux?
 6. For lanes migrated without a worktree list, may close fall back to the key-prefix guess, or keep all worktrees?

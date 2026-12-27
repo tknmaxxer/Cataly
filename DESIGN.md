@@ -576,7 +576,7 @@ relay destinations, or kept locally. Messenger posts never mention anyone and pa
 | --- | --- |
 | Meta | `meta` (schema version, min reader, install ID), `bindings` (relay account + owner pairs) |
 | Sessions | `sessions` (handle, role, runtime, cwd, model, state, bound IDs, stop record), `receipts`, `deliveries` (PATCH-01 states), `inbox` (target, sender, text, state, identity), `once_ids` |
-| Work sessions | `lanes`, `lane_history`, `lane_runs`, `queued_launches`, `open_dedupe`, `shell_rules`, `shell_grants`, `worktrees` |
+| Work sessions | `lanes` (including run ID and worktrees in `record`), `lane_history`, `open_dedupe` |
 | Evidence | `reports`, `steps`, `step_receipts`, `evidence_seen`, `published_files`, `file_versions`, `learned_rules` |
 | Owner | `questions`, `grants`, `requests` (request log), `owed_replies`, `consent`, `thread_owner` |
 | Relays | `positions`, `arrival_queue`, `handoffs`, `outbox_parts`, `read_marks`, `thread_journal`, `room_notes`, `recall_rows`, `slack_threads`, `status_posts` |
@@ -584,8 +584,8 @@ relay destinations, or kept locally. Messenger posts never mention anyone and pa
 | Voice | `voice_days`, `voice_replies`, `voice_state` |
 | Release | `update_state` (last check, announced, silenced) |
 
-`lanes` is indexed by its record's session handle and session ID (schema 15, additive): the shell
-veto, model checks, bridge hellos and a worker's parent lookup read only the work sessions they name.
+`lanes` is indexed by its record's session handle and session ID (schema 15, additive): model
+checks, bridge hellos and a worker's parent lookup read only the work sessions they name.
 
 ## 8. Control plane
 
@@ -1057,7 +1057,7 @@ instead of a second home-room recovery notice.
 
 The bridge also supplies
 fingerprints and background-job completion facts from the live branch; hooks that exist only inside OMP
-(reset guard, system-prompt append, model barrier, stop gate, tern form interception);
+(system-prompt append, model barrier, stop gate, tern form interception);
 session marker and resumed-transcript ownership; tern control commands. It holds no records, no credentials,
 no files and no child processes.
 
