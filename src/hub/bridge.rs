@@ -92,11 +92,10 @@ fn lane_tool(name: &str) -> Value {
         "timeout_ms": 10_000,
         "op_timeout_ms": { "model": super::tool::TIMEOUT_MS, "models": super::tool::TIMEOUT_MS,
             "model.on_failure": super::tool::TIMEOUT_MS, "model.cancel": super::tool::TIMEOUT_MS },
-        "description": "This session only. report(text, needs?, attach?) posts progress; submit(evidence?) runs requested checks. \
-    worktree(path) registers a worktree you created. models(model?) searches OMP choices and shows live and pending state. \
-    model(model, message, immediate?) switches after this turn unless the owner asks to interrupt now. \
-    model.on_failure(model, message, name?) switches once on a failed command or linked PR check; model.cancel(message) disarms it. \
-    For changes, message is the owner's direct request in this thread.",
+        "description": "Current session only. report(text, needs?, attach?) posts progress; submit(evidence?) runs requested checks. \
+    worktree(path) registers a worktree you created. models(model?) lists choices and live/pending state. \
+    model(model, message, immediate?) switches after this turn unless the owner explicitly asks to interrupt now. \
+    model.on_failure(model, message, name?) switches once on a failed submitted command or linked PR check; model.cancel(message) disarms it.",
         "parameters": crate::params::parameters(crate::params::Tool::Lane),
     })
 }

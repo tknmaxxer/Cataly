@@ -327,21 +327,21 @@ params! {
     ALL: "all", Type::Flag, "include closed and inactive ones; category.set: watch the category's channels only at the owner's explicit request", [Lead], false;
     /// A message's idempotency key.
     ID: "id", Type::Text, "work.send: a stable message ID; answer: only the occurrence ID a timer.fired or promise.due event names for that message (each occurrence's follow-up posts once); phone.cancel: the escalation; omp.reset.cancel: the reset schedule ID", [Lead], false;
-    WORKFLOW: "workflow", Type::Choice(crate::host::Workflow::NAMES), "work.open or work.send: one managed Superkit workflow for authorized work; omit for ordinary messages", [Lead], false;
+    WORKFLOW: "workflow", Type::Choice(crate::host::Workflow::NAMES), "one managed Superkit workflow for authorized work; omit for ordinary messages", [Lead], false;
     /// An inbox entry's number.
-    INDEX: "index", Type::Int, "inbox.confirm: the entry's number as op inbox lists it", [Lead], false;
+    INDEX: "index", Type::Int, "entry number from inbox", [Lead], false;
     /// A voice reply's subject.
     TITLE: "title", Type::Text, "voice.reply: the subject; decision.open: the decision, in a few words", [Lead], false;
     /// The work session's existing thread.
     THREAD: "thread", Type::Text, "the work session's thread", [Lead], false;
     /// The text of the operation.
-    TEXT: "text", Type::Text, "the report or answer text; timer.set: the note handed back when it fires; decision.open: a short summary of what the owner must decide", [Lead, Lane], false;
+    TEXT: "text", Type::Text, "reply or report; timer.set: note returned at firing; decision.open: what the owner must decide", [Lead, Lane], false;
     /// Another room to answer in.
     ROOM: "room", Type::Text, "answer: Discord channel or thread ID without the discord: prefix, or Telegram chat[:topic]; omit on Slack; relay.recover: the held room as <relay>:<id>; decision.open: discord:<room> where you asked it, if not the message's room", [Lead], false;
     /// Files posted as Discord attachments.
     ATTACH: "attach", Type::Texts, "files to show as Discord attachments (images inline): at most 10, 24 MiB together; relative to your working directory", [Lead, Lane], false;
     /// A message ID.
-    MESSAGE: "message", Type::Text, "the owner's message as received (discord:<room>/<message>), or the announcing message ID; work.model: his original switch request; op model: his direct switch request in this thread; decision.open: an existing Discord message to link; decision.close: the original Discord owner message that settles it", [Lead, Lane], false;
+    MESSAGE: "message", Type::Text, "owner message (<relay>:<room>/<message>) or announcement ID; work.model: original switch request; decision.open: Discord message to link; decision.close: original Discord owner reply settling it", [Lead, Lane], false;
     FOLLOW_UP: "follow_up", Type::Text, "hub.restart: the one check or report the owner asked for after restart", [Lead], false;
     /// Why.
     REASON: "reason", Type::Text, "why; timer.cancel: why a timer that answers an owner message goes while nothing was posted there since it was set", [Lead], false;
@@ -350,11 +350,11 @@ params! {
     /// A one-shot timer or follow-up deadline.
     AT: "at", Type::Text, "timer.set, promise.set or omp.reset: an instant with its offset (2026-12-06T09:00:00+09:00) or a delay (20m, 1h30m); immediate omp.reset requires exactly now", [Lead], false;
     /// The period of a follow-up.
-    EVERY: "every", Type::Text, "promise.set: the interval between updates, 5m to 12h", [Lead], false;
+    EVERY: "every", Type::Text, "update interval, 5m to 12h", [Lead], false;
     /// A repeating timer's schedule.
-    CRON: "cron", Type::Text, "timer.set: five-field cron expression of a repeating timer; with zone", [Lead], false;
+    CRON: "cron", Type::Text, "five-field recurring schedule; requires zone", [Lead], false;
     /// The time zone of a cron timer.
-    ZONE: "zone", Type::Text, "timer.set: the IANA time zone of cron, such as Asia/Seoul", [Lead], false;
+    ZONE: "zone", Type::Text, "IANA time zone, e.g. Asia/Seoul", [Lead], false;
     /// A job's command.
     ARGV: "argv", Type::Texts, "the command and its arguments, run without a shell", [Lead], false;
     /// A line filter.
@@ -372,23 +372,23 @@ params! {
     /// The work session's key.
     KEY: "key", Type::Text, "the work session's key (omit in its own thread); decision.open and decision.close: the decision's key", [Lead, Lane], false;
     /// A direct work request.
-    REQUEST: "request", Type::Text, "work.open: start with this brief", [Lead], false;
+    REQUEST: "request", Type::Text, "direct work brief", [Lead], false;
     /// A file containing a direct work request.
-    REQUEST_FILE: "request_file", Type::Text, "work.open: absolute path to the brief instead of request", [Lead], false;
+    REQUEST_FILE: "request_file", Type::Text, "absolute path to brief instead of request", [Lead], false;
     /// Optional completion signals.
     CHECKS: "checks", Type::Each(&Type::Object(CHECK_FIELDS)), "requested command or owner checks; omit or give [] for none", [Lead], false;
     /// Where the work session starts from.
-    THREAD_FROM: "thread_from", Type::Text, "discord:<room>/<message>: the message the work session starts from", [Lead], false;
+    THREAD_FROM: "thread_from", Type::Text, "discord:<room>/<message> starting the work thread", [Lead], false;
     /// The first line in a new thread.
-    KICKOFF: "kickoff", Type::Text, "one line posted first in the new thread; with thread_from", [Lead], false;
+    KICKOFF: "kickoff", Type::Text, "first line posted with thread_from", [Lead], false;
     /// The working directory.
     CWD: "cwd", Type::Text, "the working directory", [Lead], false;
     /// The model.
-    MODEL: "model", Type::Text, "work.models or models: optional search; work.model or model: exact provider/id[:effort], unique hint[:effort] or :effort for the live model; work.open: exact provider/id[:effort]; category.list: substring filter; category.set also accepts a unique model ID", [Lead, Lane], false;
+    MODEL: "model", Type::Text, "work.models: search; work.model: provider/id[:effort], unique hint[:effort] or :effort on live model; work.open: exact provider/id[:effort]; category.list: substring; category.set also accepts unique ID", [Lead, Lane], false;
     /// Whether to interrupt the current turn for a requested model change.
-    IMMEDIATE: "immediate", Type::Flag, "work.model or model: true only for the owner's explicit request to interrupt and switch now; omit for next turn or future conditions", [Lead, Lane], false;
+    IMMEDIATE: "immediate", Type::Flag, "true only on explicit owner request to interrupt and switch now; otherwise omit", [Lead, Lane], false;
     /// The owner's message a work session comes from; its words start the session.
-    ORIGIN: "origin", Type::Text, "work.open: use this delivered owner message instead of a direct request", [Lead], false;
+    ORIGIN: "origin", Type::Text, "delivered owner message instead of a direct brief", [Lead], false;
     /// A read-only work session.
     LOOK_ONLY: "look_only", Type::Flag, "read only: no edits and no pushes", [Lead], false;
     /// A worktree.
@@ -396,13 +396,13 @@ params! {
     /// A worker.
     WORKER: "worker", Type::Text, "a configured worker from work.workers, only on evidence", [Lead], false;
     /// An empty workspace on a named worker.
-    WORKSPACE: "workspace", Type::Choice(&["empty"]), "empty starts in a worker directory without a Git checkout; give worker and omit cwd and worktree", [Lead], false;
+    WORKSPACE: "workspace", Type::Choice(&["empty"]), "empty worker directory without Git; requires worker, excludes cwd and worktree", [Lead], false;
     /// How long a queued launch waits.
     EXPIRES_HOURS: "expires_hours", Type::Number, "a queued launch expires after this many hours", [Lead], false;
     /// The request ID.
     REQUEST_ID: "request_id", Type::Text, "a request ID: one open per ID", [Lead], false;
     /// One of Cataly's own tool calls.
-    CALL: "call", Type::Text, "call.result: the tool call ID of your own call the tool gave up waiting for", [Lead], false;
+    CALL: "call", Type::Text, "own timed-out tool call ID", [Lead], false;
     /// A repository.
     REPO: "repo", Type::Text, "the repository, as owner/name; worker.add: its origins, comma-separated", [Lead], false;
     /// A pull request.
@@ -422,15 +422,15 @@ params! {
     /// The answer to a dialog.
     ANSWER: "answer", Type::Open, "the answer, in the shape the dialog asks for", [Lead], false;
     /// A submission's evidence.
-    EVIDENCE: "evidence", Type::Text, "what shows it (a link or path), and what you did not check", [Lead, Lane], false;
+    EVIDENCE: "evidence", Type::Text, "link or path and verification gaps", [Lead, Lane], false;
     /// A worktree path.
-    PATH: "path", Type::Text, "a worktree path; guidance.propose: the file as guidance.review lists it", [Lead, Lane], false;
+    PATH: "path", Type::Text, "worktree path or exact path from guidance.review", [Lead, Lane], false;
     /// The reviewed state of a guidance file.
-    DIGEST: "digest", Type::Text, "guidance.propose: the file's digest as guidance.review lists it", [Lead], false;
+    DIGEST: "digest", Type::Text, "file digest from guidance.review", [Lead], false;
     /// Changes to a guidance file.
     EDITS: "edits", Type::Each(&Type::Object(EDIT_FIELDS)), "guidance.propose: 1 to 16 numbered changes to show the owner, in order", [Lead], false;
     /// Who the work session needs a reply from.
-    NEEDS: "needs", Type::Choice(&["none", "owner", "cataly", "lead"]), "report only: none for information, owner or cataly only when a reply is needed (lead is deprecated)", [Lane], false;
+    NEEDS: "needs", Type::Choice(&["none", "owner", "cataly", "lead"]), "report: none for information; owner or cataly only for a required reply (lead deprecated)", [Lane], false;
     /// A voice request ID.
     VOICE: "voice", Type::Text, "voice.reply: the ID in [voice request <id>]", [Lead], false;
     /// A worker's address.
@@ -450,40 +450,40 @@ params! {
     /// An urgent call in avoid hours.
     URGENT: "urgent", Type::Flag, "phone.call: truly urgent; needs reason (what is lost by waiting)", [Lead], false;
     /// The phone carrier.
-    PROVIDER: "provider", Type::Text, "phone.setup: the carrier, twilio or koreaaitel (한국AI통신, Korean 070 numbers)", [Lead], false;
+    PROVIDER: "provider", Type::Text, "twilio or koreaaitel (한국AI통신, Korean 070)", [Lead], false;
     /// 한국AI통신's account ID.
-    ACCOUNT_ID: "account_id", Type::Text, "phone.setup: the 한국AI통신 Account ID (console, Developer, API keys)", [Lead], false;
+    ACCOUNT_ID: "account_id", Type::Text, "한국AI통신 Account ID (console → Developer → API keys)", [Lead], false;
     /// 한국AI통신's API key.
-    API_KEY: "api_key", Type::Text, "phone.setup: the 한국AI통신 API key", [Lead], false;
+    API_KEY: "api_key", Type::Text, "한국AI통신 API key", [Lead], false;
     /// Twilio's account SID.
-    ACCOUNT_SID: "account_sid", Type::Text, "phone.setup: the Twilio Account SID (AC…)", [Lead], false;
+    ACCOUNT_SID: "account_sid", Type::Text, "Twilio Account SID (AC…)", [Lead], false;
     /// Twilio's auth token.
-    AUTH_TOKEN: "auth_token", Type::Text, "phone.setup: the Twilio Auth Token", [Lead], false;
+    AUTH_TOKEN: "auth_token", Type::Text, "Twilio Auth Token", [Lead], false;
     /// The `OpenAI` key of phone calls.
-    OPENAI_KEY: "openai_key", Type::Text, "phone.setup: the OpenAI API key (sk-…)", [Lead], false;
+    OPENAI_KEY: "openai_key", Type::Text, "OpenAI API key (sk-…)", [Lead], false;
     /// The owner's phone.
-    TO: "to", Type::Text, "phone.setup: the owner's phone number with its country code", [Lead], false;
+    TO: "to", Type::Text, "owner's E.164 phone number", [Lead], false;
     /// The Twilio number.
-    FROM: "from", Type::Text, "phone.setup: the carrier number Cataly calls from (Twilio number or 한국AI통신 070)", [Lead], false;
+    FROM: "from", Type::Text, "carrier number (Twilio or 한국AI통신 070)", [Lead], false;
     /// Hours Cataly may call.
-    CALL_HOURS: "call_hours", Type::Texts, "phone.setup: windows Cataly may call, such as \"mon-fri 09:00-21:00\"", [Lead], false;
+    CALL_HOURS: "call_hours", Type::Texts, "allowed windows, e.g. mon-fri 09:00-21:00", [Lead], false;
     /// Hours to avoid.
-    AVOID_HOURS: "avoid_hours", Type::Texts, "phone.setup: windows only for truly urgent calls", [Lead], false;
+    AVOID_HOURS: "avoid_hours", Type::Texts, "urgent-only windows", [Lead], false;
     /// Hours never to call.
-    NEVER_HOURS: "never_hours", Type::Texts, "phone.setup: windows Cataly never calls", [Lead], false;
+    NEVER_HOURS: "never_hours", Type::Texts, "no-call windows", [Lead], false;
     /// How long a question waits before the call.
-    ESCALATE_AFTER: "escalate_after", Type::Text, "phone.setup: how long a channel question waits before the call (30m, 1h, 0s)", [Lead], false;
+    ESCALATE_AFTER: "escalate_after", Type::Text, "channel wait before calling (30m, 1h, 0s)", [Lead], false;
     /// When to call.
-    CALL_FOR: "call_for", Type::Texts, "phone.setup: the owner's own lines for when to call", [Lead], false;
+    CALL_FOR: "call_for", Type::Texts, "owner's own lines on when to call", [Lead], false;
     /// When never to call.
-    SKIP_FOR: "skip_for", Type::Texts, "phone.setup: the owner's own lines for what never makes a call", [Lead], false;
+    SKIP_FOR: "skip_for", Type::Texts, "owner's own lines on when never to call", [Lead], false;
     INBOUND: "inbound", Type::Flag, "phone.setup: 한국AI통신 only: keep the number's line and answer the owner's calls to Cataly", [Lead], false;
     /// A saved reset.
     RESET: "reset", Type::Text, "omp.reset: <provider>/<credential id>[:reset-id] as listed; requires count: 1 and at", [Lead], false;
     /// A scheduled reset may continue just one existing task.
     RESUME: "resume", Type::Text, "scheduled omp.reset only: if asked to continue after confirmed use, chat or work:<key> for the existing local work session", [Lead], false;
     /// Enable or disable phone calls.
-    ENABLED: "enabled", Type::Flag, "phone.setup: turn phone calls on or off", [Lead], false;
+    ENABLED: "enabled", Type::Flag, "enable or disable calls", [Lead], false;
 }
 
 /// The `parameters` object of one tool's schema.
@@ -492,15 +492,17 @@ pub(crate) fn parameters(tool: Tool) -> Value {
     let mut required = Vec::new();
     for p in PARAMS.iter().copied().filter(|p| p.offered(tool)) {
         let about = match (tool, p.name()) {
+            (Tool::Lane, "text") => "report text",
+            (Tool::Lane, "path") => "worktree path",
             (Tool::Lane, "message") => {
-                "Only for model, model.on_failure and model.cancel: the owner's request in this thread as discord:<thread>/<message>. Omit for reports."
+                "model, model.on_failure or model.cancel only: owner's direct request here as discord:<thread>/<message>. Omit for reports."
             }
             (Tool::Lane, "name") => {
-                "Only for model.on_failure: exact linked PR check name if specified, otherwise omit."
+                "model.on_failure only: exact linked PR check if specified; otherwise omit."
             }
-            (Tool::Lane, "key") => "Omit: this tool always acts on this work session.",
+            (Tool::Lane, "key") => "Omit: current session only.",
             (Tool::Lane, "model") => {
-                "models: optional search; model and model.on_failure: selector or :effort. Omit for reports."
+                "models: search; model or model.on_failure: selector or :effort. Omit for reports."
             }
             _ => p.about(),
         };
